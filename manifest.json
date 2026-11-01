@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Pocket Option AI Trading Assistant Pro",
-  "version": "3.3.0",
-  "description": "v3.3.0 Latest Pro Build: AI-powered Pocket Option trading assistant with real-time candle-tracking L-Shape 10/2 Candles wave scanner, live PO DOM overlay across all mirror domains, Dark/Warm-Light mode support, and instant signal scanning.",
+  "version": "3.4.0",
+  "description": "v3.4.0 Latest Pro Build: AI-powered Pocket Option trading assistant with zero-lag dynamic 10-candle trend-morphing L-Shape scanner, live PO DOM overlay across all mirror domains, Dark/Warm-Light mode support, and instant signal scanning.",
   "permissions": [
     "storage",
     "notifications",

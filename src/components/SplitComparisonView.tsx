@@ -194,7 +194,7 @@ export const SplitComparisonView: React.FC<SplitComparisonViewProps> = ({
               onClick={onDownloadZip}
               className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs rounded-xl shadow-lg transition flex items-center gap-2"
             >
-              📥 Download Chrome Extension v2.5.0 ZIP
+              📥 Download Chrome Extension v3.4.0 ZIP
             </button>
           )}
         </div>

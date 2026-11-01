@@ -1,11 +1,12 @@
-// Pocket Option Content Script v3.2.0 PRO (Idempotent, Zero-Error, All-Mirrors Compatible)
+// Pocket Option Content Script v3.4.0 PRO (Zero-Lag Dynamic 10-Candle Morphing L-Shape Scanner, All-Mirrors Compatible)
 (function () {
-  if (window.__PO_AI_EXTENSION_V32_ACTIVE__) {
+  if (window.__PO_AI_EXTENSION_V34_ACTIVE__) {
     if (typeof window.__PO_AI_ENSURE_MOUNTED__ === 'function') {
       window.__PO_AI_ENSURE_MOUNTED__(false);
     }
     return;
   }
+  window.__PO_AI_EXTENSION_V34_ACTIVE__ = true;
   window.__PO_AI_EXTENSION_V32_ACTIVE__ = true;
 
   const DEFAULT_VIP_USER = {
@@ -476,47 +477,309 @@
     return false;
   }
 
-  let userPinnedReticle = false;
-  let smoothedReticleLeft = null;
-  let smoothedReticleTop = null;
   let offscreenScanCanvas = null;
   let offscreenScanCtx = null;
+  let lastValidTargetGeom = null;
+  let lastValidScanTs = 0;
+  let lastValidLivePrice = null;
+  let smoothedGeom = null;
+  let lastCanvasSampleTs = 0;
+  let scannerRafId = null;
 
   function findPocketOptionChartBounds() {
-    const canvases = Array.from(document.querySelectorAll('canvas'));
-    let bestCanvas = null;
+    const allCanvases = Array.from(document.querySelectorAll('canvas'));
+    let primary = null;
     let bestArea = 0;
 
-    for (let i = 0; i < canvases.length; i++) {
-      const c = canvases[i];
+    for (let i = 0; i < allCanvases.length; i++) {
+      const c = allCanvases[i];
       const rect = c.getBoundingClientRect();
       if (rect.width >= 260 && rect.height >= 180 && rect.bottom > 80 && rect.right > 150) {
         const area = rect.width * rect.height;
         if (area > bestArea) {
           bestArea = area;
-          bestCanvas = { canvas: c, rect: rect };
+          primary = { canvas: c, rect: rect };
         }
       }
     }
 
-    if (bestCanvas) return bestCanvas;
+    if (primary) {
+      const pRect = primary.rect;
+      const overlappingCanvases = [];
+      for (let i = 0; i < allCanvases.length; i++) {
+        const c = allCanvases[i];
+        if (!c.width || !c.height) continue;
+        const r = c.getBoundingClientRect();
+        if (
+          r.width >= pRect.width * 0.65 &&
+          r.height >= pRect.height * 0.65 &&
+          Math.abs(r.left - pRect.left) < 60 &&
+          Math.abs(r.top - pRect.top) < 60
+        ) {
+          overlappingCanvases.push({ canvas: c, rect: r });
+        }
+      }
+      return {
+        canvas: primary.canvas,
+        canvases: overlappingCanvases.length > 0 ? overlappingCanvases : [primary],
+        rect: pRect
+      };
+    }
 
     const chartContainer = document.querySelector('.chart-block, #chart-1, .web-trader__chart, .chart-container');
     if (chartContainer) {
       const rect = chartContainer.getBoundingClientRect();
       if (rect.width >= 260 && rect.height >= 180) {
-        return { canvas: null, rect: rect };
+        return { canvas: null, canvases: [], rect: rect };
       }
     }
     return null;
   }
 
-  function scanLatestCandlesOnCanvas(chartCanvas, chartRect) {
-    if (!chartCanvas || !chartCanvas.width || !chartCanvas.height) return null;
+  function detectLivePricePillClientY(chartRect, imgData, sampleW, sampleH) {
+    // 1. Check canvas right-axis blue live price pill (e.g. Pocket Option's #4a76a8 / #3b82f6 tag)
+    if (imgData && sampleW && sampleH) {
+      const axisStartX = Math.floor(sampleW * 0.86);
+      const axisEndX = sampleW - 2;
+      const minY = Math.floor(sampleH * 0.04);
+      const maxY = Math.floor(sampleH * 0.92);
+      let bestRowY = -1;
+      let bestRowHits = 0;
+
+      for (let y = minY; y <= maxY; y++) {
+        let hits = 0;
+        for (let x = axisStartX; x <= axisEndX; x++) {
+          const idx = (y * sampleW + x) * 4;
+          const r = imgData[idx];
+          const g = imgData[idx + 1];
+          const b = imgData[idx + 2];
+          const a = imgData[idx + 3];
+          if (a >= 140 && b >= 125 && (b - r) >= 36 && (b - g) >= 16 && g >= 72) {
+            hits++;
+          }
+        }
+        if (hits > bestRowHits) {
+          bestRowHits = hits;
+          bestRowY = y;
+        }
+      }
+
+      if (bestRowHits >= 6 && bestRowY !== -1) {
+        let sumY = 0;
+        let cnt = 0;
+        for (let y = Math.max(minY, bestRowY - 8); y <= Math.min(maxY, bestRowY + 8); y++) {
+          let hits = 0;
+          for (let x = axisStartX; x <= axisEndX; x++) {
+            const idx = (y * sampleW + x) * 4;
+            const r = imgData[idx];
+            const g = imgData[idx + 1];
+            const b = imgData[idx + 2];
+            const a = imgData[idx + 3];
+            if (a >= 140 && b >= 125 && (b - r) >= 36 && (b - g) >= 16 && g >= 72) {
+              hits++;
+            }
+          }
+          if (hits >= Math.max(4, bestRowHits * 0.5)) {
+            sumY += y;
+            cnt++;
+          }
+        }
+        if (cnt > 0) {
+          return chartRect.top + ((sumY / cnt) / sampleH) * chartRect.height;
+        }
+      }
+    }
+
+    // 2. Check DOM price badge on right edge
+    const candidates = document.querySelectorAll('div, span');
+    const maxScan = Math.min(candidates.length, 400);
+    for (let i = 0; i < maxScan; i++) {
+      const el = candidates[i];
+      if (el.children.length > 2) continue;
+      const txt = (el.textContent || '').trim();
+      if (!txt || txt.length > 20 || !/^\d+\.\d{2,6}$/.test(txt)) continue;
+      const r = el.getBoundingClientRect();
+      if (
+        r.height >= 14 &&
+        r.height <= 38 &&
+        r.width >= 34 &&
+        r.width <= 115 &&
+        r.left >= chartRect.right - 115 &&
+        r.right <= chartRect.right + 32 &&
+        r.top >= chartRect.top + 16 &&
+        r.bottom <= chartRect.bottom - 20
+      ) {
+        const bg = window.getComputedStyle(el).backgroundColor || '';
+        if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+          return r.top + r.height * 0.5;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function computeDynamic10CandleGeometry(slots, leftClientX, rightClientX, chartRect) {
+    let xR = rightClientX + 14;
+    let rawSpanW = Math.max(175, Math.min(315, xR - (leftClientX - 10)));
+    let xL = xR - rawSpanW;
+
+    const minChartX = chartRect.left + 8;
+    const maxChartX = chartRect.right - 12;
+    if (xR > maxChartX) {
+      const shift = xR - maxChartX;
+      xR -= shift;
+      xL -= shift;
+    }
+    if (xL < minChartX) {
+      xL = minChartX;
+      xR = Math.min(maxChartX, Math.max(xR, xL + 175));
+    }
+
+    const midYs = [];
+    for (let i = 0; i < 10; i++) {
+      midYs.push((slots[i].topY + slots[i].botY) * 0.5);
+    }
+
+    // Detect L-shape / curve elbow automatically across interior candles (indices 2..7)
+    let bestElbowIdx = 5;
+    let maxElbowDev = 0;
+    const startMid = (midYs[0] + midYs[1]) * 0.5;
+    const endMid = (midYs[8] + midYs[9]) * 0.5;
+    for (let i = 2; i <= 7; i++) {
+      const chordY = startMid + ((endMid - startMid) * i) / 9;
+      const dev = Math.abs(midYs[i] - chordY);
+      if (dev > maxElbowDev) {
+        maxElbowDev = dev;
+        bestElbowIdx = i;
+      }
+    }
+
+    const pivotRatio = maxElbowDev > 9
+      ? Math.max(0.28, Math.min(0.72, bestElbowIdx / 9))
+      : 0.50;
+    const xP = xL + (xR - xL) * pivotRatio;
+
+    // Group 10 candles into Left (0..2), Pivot neighborhood, and Right live head (7..9)
+    let topL = Math.min(slots[0].topY, slots[1].topY, slots[2].topY) - 16;
+    let botL = Math.max(slots[0].botY, slots[1].botY, slots[2].botY) + 16;
+
+    const pStart = Math.max(1, bestElbowIdx - 1);
+    const pEnd = Math.min(8, bestElbowIdx + 1);
+    let topP = Infinity;
+    let botP = -Infinity;
+    for (let i = pStart; i <= pEnd; i++) {
+      if (slots[i].topY < topP) topP = slots[i].topY;
+      if (slots[i].botY > botP) botP = slots[i].botY;
+    }
+    topP -= 16;
+    botP += 16;
+
+    let topR = Math.min(slots[7].topY, slots[8].topY, slots[9].topY) - 18;
+    let botR = Math.max(slots[7].botY, slots[8].botY, slots[9].botY) + 18;
+
+    // Enforce sleek minimum & maximum local channel thickness around each station
+    const minBandH = 78;
+    const maxBandH = 235;
+    function normalizeBand(topVal, botVal) {
+      const mid = (topVal + botVal) * 0.5;
+      let h = botVal - topVal;
+      if (h < minBandH) h = minBandH;
+      if (h > maxBandH) h = maxBandH;
+      return [mid - h * 0.5, mid + h * 0.5];
+    }
+
+    const bandL = normalizeBand(topL, botL);
+    topL = bandL[0];
+    botL = bandL[1];
+
+    const bandP = normalizeBand(topP, botP);
+    topP = bandP[0];
+    botP = bandP[1];
+
+    const bandR = normalizeBand(topR, botR);
+    topR = bandR[0];
+    botR = bandR[1];
+
+    // 100% 10-Candle Containment Pass: guarantee no candle wick pokes out of the L-channel
+    for (let i = 0; i < 10; i++) {
+      const t = i / 9;
+      const reqTop = slots[i].topY - 11;
+      const reqBot = slots[i].botY + 11;
+
+      if (t <= pivotRatio) {
+        const u = pivotRatio > 0.01 ? t / pivotRatio : 0;
+        const curTop = topL + (topP - topL) * u;
+        if (reqTop < curTop) {
+          const diff = curTop - reqTop;
+          topL -= diff * (1 - u * 0.65);
+          topP -= diff * (0.35 + u * 0.65);
+        }
+        const curBot = botL + (botP - botL) * u;
+        if (reqBot > curBot) {
+          const diff = reqBot - curBot;
+          botL += diff * (1 - u * 0.65);
+          botP += diff * (0.35 + u * 0.65);
+        }
+      } else {
+        const denom = 1 - pivotRatio;
+        const u = denom > 0.01 ? (t - pivotRatio) / denom : 1;
+        const curTop = topP + (topR - topP) * u;
+        if (reqTop < curTop) {
+          const diff = curTop - reqTop;
+          topP -= diff * (1 - u * 0.65);
+          topR -= diff * (0.35 + u * 0.65);
+        }
+        const curBot = botP + (botR - botP) * u;
+        if (reqBot > curBot) {
+          const diff = reqBot - curBot;
+          botP += diff * (1 - u * 0.65);
+          botR += diff * (0.35 + u * 0.65);
+        }
+      }
+    }
+
+    // Clamp cleanly inside vertical chart bounds
+    const minChartY = chartRect.top + 8;
+    const maxChartY = chartRect.bottom - 18;
+    function clampPair(tVal, bVal) {
+      let t = tVal;
+      let b = bVal;
+      const h = Math.min(maxChartY - minChartY, Math.max(minBandH, b - t));
+      if (t < minChartY) {
+        t = minChartY;
+        b = t + h;
+      }
+      if (b > maxChartY) {
+        b = maxChartY;
+        t = Math.max(minChartY, b - h);
+      }
+      return [t, b];
+    }
+
+    const cL = clampPair(topL, botL);
+    const cP = clampPair(topP, botP);
+    const cR = clampPair(topR, botR);
+
+    return {
+      xL: xL,
+      xP: xP,
+      xR: xR,
+      topL: cL[0],
+      botL: cL[1],
+      topP: cP[0],
+      botP: cP[1],
+      topR: cR[0],
+      botR: cR[1]
+    };
+  }
+
+  function scanLatestCandlesOnCanvas(chartCanvases, chartRect) {
+    if (!chartCanvases || chartCanvases.length === 0) return null;
     try {
-      const sampleW = 180;
-      const sampleH = 100;
-      if (!offscreenScanCanvas) {
+      const sampleW = 420;
+      const sampleH = 240;
+      if (!offscreenScanCanvas || offscreenScanCanvas.width !== sampleW || offscreenScanCanvas.height !== sampleH) {
         offscreenScanCanvas = document.createElement('canvas');
         offscreenScanCanvas.width = sampleW;
         offscreenScanCanvas.height = sampleH;
@@ -524,128 +787,349 @@
       }
       if (!offscreenScanCtx) return null;
 
+      offscreenScanCtx.imageSmoothingEnabled = false;
       offscreenScanCtx.clearRect(0, 0, sampleW, sampleH);
-      offscreenScanCtx.drawImage(chartCanvas, 0, 0, sampleW, sampleH);
+
+      let drewAny = false;
+      for (let i = 0; i < chartCanvases.length; i++) {
+        const entry = chartCanvases[i];
+        const c = entry.canvas;
+        const r = entry.rect;
+        if (!c || !c.width || !c.height || !r.width || !r.height) continue;
+        try {
+          const dx = ((r.left - chartRect.left) / chartRect.width) * sampleW;
+          const dy = ((r.top - chartRect.top) / chartRect.height) * sampleH;
+          const dw = (r.width / chartRect.width) * sampleW;
+          const dh = (r.height / chartRect.height) * sampleH;
+          offscreenScanCtx.drawImage(c, dx, dy, dw, dh);
+          drewAny = true;
+        } catch (_drawErr) {}
+      }
+      if (!drewAny) return null;
+
       const imgData = offscreenScanCtx.getImageData(0, 0, sampleW, sampleH).data;
+      const livePillClientY = detectLivePricePillClientY(chartRect, imgData, sampleW, sampleH);
 
-      const minX = Math.floor(sampleW * 0.14);
-      const maxX = Math.floor(sampleW * 0.90);
-      const minY = Math.floor(sampleH * 0.08);
-      const maxY = Math.floor(sampleH * 0.88);
+      const minX = Math.floor(sampleW * 0.045);
+      const maxX = Math.floor(sampleW * 0.945);
+      const minY = Math.floor(sampleH * 0.035);
+      const maxY = Math.floor(sampleH * 0.925);
 
-      let tipCol = -1;
-      const colCandleYs = {};
+      const mask = new Uint8Array(sampleW * sampleH);
+      let totalCandlePixels = 0;
 
-      for (let x = maxX; x >= minX; x--) {
-        const ys = [];
-        for (let y = minY; y <= maxY; y++) {
-          const idx = (y * sampleW + x) * 4;
+      for (let y = minY; y <= maxY; y++) {
+        const rowOff = y * sampleW;
+        for (let x = minX; x <= maxX; x++) {
+          const idx = (rowOff + x) * 4;
+          const a = imgData[idx + 3];
+          if (a < 95) continue;
           const r = imgData[idx];
           const g = imgData[idx + 1];
           const b = imgData[idx + 2];
-          const a = imgData[idx + 3];
-          if (a < 100) continue;
 
-          // Pocket Option green (#35b946 / #2cac40) & red (#f03a30 / #e53935) candle bodies/wicks
-          const isGreenCandle = g >= 115 && (g - r) >= 28 && (g - b) >= 18;
-          const isRedCandle = r >= 135 && (r - g) >= 28 && (r - b) >= 18;
-          if (isGreenCandle || isRedCandle) {
-            ys.push(y);
-          }
-        }
-        // Require >= 2 vertical pixels so 1px horizontal price lines are ignored
-        if (ys.length >= 2) {
-          colCandleYs[x] = ys;
-          if (tipCol === -1) {
-            tipCol = x;
+          const isGreen = g >= 92 && (g - r) >= 20 && (g - b) >= 12;
+          const isRed = r >= 108 && (r - g) >= 22 && (r - b) >= 16;
+          if (isGreen || isRed) {
+            mask[rowOff + x] = 1;
+            totalCandlePixels++;
           }
         }
       }
 
-      if (tipCol === -1) return null;
+      if (totalCandlePixels < 12) return null;
 
-      const window10Start = Math.max(minX, tipCol - 32);
-      const window2Start = Math.max(minX, tipCol - 6);
-      let min10Y = sampleH;
-      let max10Y = 0;
-      let min2Y = sampleH;
-      let max2Y = 0;
-      let count10 = 0;
-      let count2 = 0;
+      // Strip thin long horizontal lines (open CALL/PUT trade lines) while keeping short doji candles & vertical wicks
+      for (let y = minY; y <= maxY; y++) {
+        const rowOff = y * sampleW;
+        let x = minX;
+        while (x <= maxX) {
+          if (mask[rowOff + x] === 0) {
+            x++;
+            continue;
+          }
+          let runEnd = x;
+          while (runEnd + 1 <= maxX && mask[rowOff + runEnd + 1] === 1) {
+            runEnd++;
+          }
+          const runLen = runEnd - x + 1;
+          if (runLen > 16) {
+            for (let rx = x; rx <= runEnd; rx++) {
+              let vCount = 0;
+              for (let vy = Math.max(minY, y - 3); vy <= Math.min(maxY, y + 3); vy++) {
+                if (mask[vy * sampleW + rx] === 1) vCount++;
+              }
+              if (vCount <= 3) {
+                mask[rowOff + rx] = 0;
+              }
+            }
+          }
+          x = runEnd + 1;
+        }
+      }
 
-      for (let x = window10Start; x <= tipCol; x++) {
-        const ys = colCandleYs[x];
-        if (!ys) continue;
-        for (let i = 0; i < ys.length; i++) {
-          const yVal = ys[i];
-          if (yVal < min10Y) min10Y = yVal;
-          if (yVal > max10Y) max10Y = yVal;
-          count10++;
-          if (x >= window2Start) {
-            if (yVal < min2Y) min2Y = yVal;
-            if (yVal > max2Y) max2Y = yVal;
-            count2++;
+      // Extract vertical candle segments per column
+      const colData = new Array(sampleW).fill(null);
+      for (let x = minX; x <= maxX; x++) {
+        const clusters = [];
+        let y = minY;
+        while (y <= maxY) {
+          if (mask[y * sampleW + x] === 0) {
+            y++;
+            continue;
+          }
+          const cTop = y;
+          let cBot = y;
+          let pix = 0;
+          while (y <= maxY) {
+            if (mask[y * sampleW + x] === 1) {
+              cBot = y;
+              pix++;
+              y++;
+            } else {
+              // Bridge tiny 1-3px gaps inside a single candle wick/body
+              let gap = 1;
+              while (gap <= 4 && y + gap <= maxY && mask[(y + gap) * sampleW + x] === 0) {
+                gap++;
+              }
+              if (gap <= 4 && y + gap <= maxY && mask[(y + gap) * sampleW + x] === 1) {
+                y += gap;
+              } else {
+                break;
+              }
+            }
+          }
+          const hasHorizNeighbor =
+            (x > minX && mask[cTop * sampleW + (x - 1)] === 1) ||
+            (x < maxX && mask[cTop * sampleW + (x + 1)] === 1);
+          if (pix >= 2 || hasHorizNeighbor) {
+            clusters.push({ top: cTop, bot: cBot, pix: pix });
+          }
+        }
+
+        if (clusters.length > 0) {
+          // Pick primary vertical cluster (most pixels; if livePillClientY exists, favor proximity to live price)
+          let chosen = clusters[0];
+          if (clusters.length > 1) {
+            const liveSampleY = livePillClientY !== null
+              ? ((livePillClientY - chartRect.top) / chartRect.height) * sampleH
+              : null;
+            let bestScore = -Infinity;
+            for (let k = 0; k < clusters.length; k++) {
+              const cl = clusters[k];
+              const mid = (cl.top + cl.bot) * 0.5;
+              const distPenalty = liveSampleY !== null ? Math.abs(mid - liveSampleY) * 0.18 : 0;
+              const score = cl.pix * 2.5 + (cl.bot - cl.top) - distPenalty;
+              if (score > bestScore) {
+                bestScore = score;
+                chosen = cl;
+              }
+            }
+          }
+          colData[x] = chosen;
+        }
+      }
+
+      // Group adjacent active columns into discrete candle bars
+      const bars = [];
+      let bx = minX;
+      while (bx <= maxX) {
+        if (!colData[bx]) {
+          bx++;
+          continue;
+        }
+        let bEnd = bx;
+        let bTop = colData[bx].top;
+        let bBot = colData[bx].bot;
+        let bPix = colData[bx].pix;
+
+        while (bEnd + 1 <= maxX) {
+          const nextCol = colData[bEnd + 1];
+          if (nextCol) {
+            bEnd++;
+            if (nextCol.top < bTop) bTop = nextCol.top;
+            if (nextCol.bot > bBot) bBot = nextCol.bot;
+            bPix += nextCol.pix;
+          } else {
+            break;
+          }
+        }
+
+        const bWidth = bEnd - bx + 1;
+        // Split overly wide merged blocks (> 10 cols) into virtual sub-bars later if needed
+        if (bPix >= 2) {
+          bars.push({
+            x0: bx,
+            x1: bEnd,
+            cx: (bx + bEnd) * 0.5,
+            w: bWidth,
+            top: bTop,
+            bot: bBot,
+            mid: (bTop + bBot) * 0.5,
+            pix: bPix
+          });
+        }
+        bx = bEnd + 1;
+      }
+
+      if (bars.length === 0) return null;
+
+      // Chain bars into continuous candlestick trains so stray UI dots on the far right are rejected
+      const trains = [];
+      let curTrain = [bars[0]];
+      for (let i = 1; i < bars.length; i++) {
+        const prev = curTrain[curTrain.length - 1];
+        const cur = bars[i];
+        const xGap = cur.x0 - prev.x1;
+        const yDist = Math.max(0, Math.max(prev.top - cur.bot, cur.top - prev.bot));
+        if (xGap <= 22 && yDist <= sampleH * 0.48) {
+          curTrain.push(cur);
+        } else {
+          trains.push(curTrain);
+          curTrain = [cur];
+        }
+      }
+      trains.push(curTrain);
+
+      // Select the rightmost substantial candlestick train
+      let mainTrain = null;
+      for (let i = trains.length - 1; i >= 0; i--) {
+        const tr = trains[i];
+        let trCols = 0;
+        for (let j = 0; j < tr.length; j++) trCols += tr[j].w;
+        if (tr.length >= 3 || trCols >= 9) {
+          mainTrain = tr;
+          break;
+        }
+      }
+      if (!mainTrain) {
+        mainTrain = trains[trains.length - 1];
+      }
+
+      const tipBar = mainTrain[mainTrain.length - 1];
+      const tipRightCol = tipBar.x1;
+
+      // Estimate single-candle horizontal pitch (cols per candle)
+      const spacings = [];
+      const checkStart = Math.max(1, mainTrain.length - 14);
+      for (let i = checkStart; i < mainTrain.length; i++) {
+        const d = mainTrain[i].cx - mainTrain[i - 1].cx;
+        if (d >= 2 && d <= 16) spacings.push(d);
+      }
+      spacings.sort((a, b) => a - b);
+      const pitchCols = spacings.length >= 3
+        ? spacings[Math.floor(spacings.length * 0.5)]
+        : 4.8;
+
+      const slots = [];
+      const hasDiscrete10 =
+        mainTrain.length >= 10 &&
+        spacings.length >= 5 &&
+        (tipRightCol - mainTrain[mainTrain.length - 10].x0) >= 22 &&
+        (tipRightCol - mainTrain[mainTrain.length - 10].x0) <= 145;
+
+      let leftStartCol;
+      if (hasDiscrete10) {
+        const last10 = mainTrain.slice(-10);
+        leftStartCol = last10[0].x0;
+        for (let i = 0; i < 10; i++) {
+          slots.push({
+            topY: chartRect.top + (last10[i].top / sampleH) * chartRect.height,
+            botY: chartRect.top + ((last10[i].bot + 1) / sampleH) * chartRect.height
+          });
+        }
+      } else {
+        const windowCols = Math.max(28, Math.min(132, Math.round(pitchCols * 10)));
+        leftStartCol = Math.max(minX, tipRightCol - windowCols);
+        const actualSpan = Math.max(10, tipRightCol - leftStartCol + 1);
+
+        for (let i = 0; i < 10; i++) {
+          const s0 = Math.floor(leftStartCol + (i * actualSpan) / 10);
+          const s1 = Math.max(s0, Math.floor(leftStartCol + ((i + 1) * actualSpan) / 10) - 1);
+          let sTop = Infinity;
+          let sBot = -Infinity;
+          for (let cx = s0; cx <= s1; cx++) {
+            const cd = colData[cx];
+            if (cd) {
+              if (cd.top < sTop) sTop = cd.top;
+              if (cd.bot > sBot) sBot = cd.bot;
+            }
+          }
+          if (sTop !== Infinity) {
+            slots.push({
+              topY: chartRect.top + (sTop / sampleH) * chartRect.height,
+              botY: chartRect.top + ((sBot + 1) / sampleH) * chartRect.height
+            });
+          } else {
+            slots.push(null);
+          }
+        }
+
+        // Fill any empty gap slots smoothly from nearest detected candle neighbors
+        for (let i = 0; i < 10; i++) {
+          if (!slots[i]) {
+            let prevS = null;
+            let nextS = null;
+            for (let p = i - 1; p >= 0; p--) {
+              if (slots[p]) { prevS = slots[p]; break; }
+            }
+            for (let n = i + 1; n < 10; n++) {
+              if (slots[n]) { nextS = slots[n]; break; }
+            }
+            if (prevS && nextS) {
+              slots[i] = {
+                topY: (prevS.topY + nextS.topY) * 0.5,
+                botY: (prevS.botY + nextS.botY) * 0.5
+              };
+            } else if (prevS) {
+              slots[i] = { topY: prevS.topY, botY: prevS.botY };
+            } else if (nextS) {
+              slots[i] = { topY: nextS.topY, botY: nextS.botY };
+            } else {
+              const midChart = chartRect.top + chartRect.height * 0.48;
+              slots[i] = { topY: midChart - 25, botY: midChart + 25 };
+            }
           }
         }
       }
 
-      if (count10 === 0) return null;
+      // Fuse live price pill Y into the rightmost active candle slot so sub-second spikes never lag
+      if (livePillClientY !== null && slots[9]) {
+        const slot9Mid = (slots[9].topY + slots[9].botY) * 0.5;
+        if (Math.abs(livePillClientY - slot9Mid) <= chartRect.height * 0.36) {
+          slots[9].topY = Math.min(slots[9].topY, livePillClientY - 4);
+          slots[9].botY = Math.max(slots[9].botY, livePillClientY + 4);
+        }
+      }
 
-      const mid10Ratio = ((min10Y + max10Y) * 0.5) / sampleH;
-      const mid2Ratio = count2 > 0 ? ((min2Y + max2Y) * 0.5) / sampleH : mid10Ratio;
-      const centerRatioY = mid2Ratio * 0.58 + mid10Ratio * 0.42;
+      const leftClientX = chartRect.left + (leftStartCol / sampleW) * chartRect.width;
+      const rightClientX = chartRect.left + ((tipRightCol + 1.5) / sampleW) * chartRect.width;
 
-      const tipClientX = chartRect.left + ((tipCol + 1.5) / sampleW) * chartRect.width;
-      const centerClientY = chartRect.top + centerRatioY * chartRect.height;
-
-      return {
-        rightEdgeX: tipClientX + 18,
-        centerY: centerClientY
-      };
+      return computeDynamic10CandleGeometry(slots, leftClientX, rightClientX, chartRect);
     } catch (_err) {
       return null;
     }
   }
 
   function detectFallbackCandleTarget(chartRect) {
-    // 1. Check for Pocket Option's live Y-axis current price pill on the right edge of chartRect
-    let detectedLiveY = null;
+    let detectedLiveY = detectLivePricePillClientY(chartRect, null, 0, 0);
     let detectedExpX = null;
 
     const candidates = document.querySelectorAll('div, span');
-    const maxScan = Math.min(candidates.length, 450);
+    const maxScan = Math.min(candidates.length, 350);
     for (let i = 0; i < maxScan; i++) {
       const el = candidates[i];
       if (el.children.length > 2) continue;
-      const txt = (el.textContent || '').trim();
-      if (!txt || txt.length > 22) continue;
-
-      if (detectedLiveY === null && /^\d+\.\d{2,6}$/.test(txt)) {
-        const r = el.getBoundingClientRect();
-        if (
-          r.height >= 14 &&
-          r.height <= 36 &&
-          r.width >= 34 &&
-          r.width <= 110 &&
-          r.left >= chartRect.right - 105 &&
-          r.right <= chartRect.right + 30 &&
-          r.top >= chartRect.top + 24 &&
-          r.bottom <= chartRect.bottom - 28
-        ) {
-          const bg = window.getComputedStyle(el).backgroundColor || '';
-          if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
-            detectedLiveY = r.top + r.height * 0.5;
-          }
-        }
-      } else if (detectedExpX === null && txt.toLowerCase().includes('expiration')) {
+      const txt = (el.textContent || '').trim().toLowerCase();
+      if (txt && txt.length <= 24 && txt.includes('expiration')) {
         const r = el.getBoundingClientRect();
         if (r.left > chartRect.left + chartRect.width * 0.35 && r.left < chartRect.right - 40) {
-          detectedExpX = r.left - 12;
+          detectedExpX = r.left - 14;
+          break;
         }
       }
     }
 
-    // 2. Fallback Y from rolling live price ticks so scanner moves up/down with price
     if (detectedLiveY === null) {
       const livePrice = detectCurrentPrice();
       if (livePrice && priceHistoryTicks.length >= 2) {
@@ -653,8 +1137,8 @@
         const maxP = Math.max.apply(null, priceHistoryTicks);
         const span = maxP - minP;
         if (span > 0) {
-          const norm = (livePrice - minP) / span; // 0 = bottom, 1 = top
-          const yRatio = 0.66 - norm * 0.34;
+          const norm = (livePrice - minP) / span;
+          const yRatio = 0.68 - norm * 0.38;
           detectedLiveY = chartRect.top + chartRect.height * yRatio;
         }
       }
@@ -664,76 +1148,246 @@
       detectedLiveY = chartRect.top + chartRect.height * 0.47;
     }
 
-    // Pocket Option places the active latest candle head at ~68% of the chart canvas width (left of expiration line)
-    const rightEdgeX = detectedExpX !== null
+    const rightClientX = detectedExpX !== null
       ? detectedExpX
-      : chartRect.left + chartRect.width * 0.69;
+      : chartRect.left + chartRect.width * 0.68;
+    const leftClientX = rightClientX - 215;
 
-    return {
-      rightEdgeX: rightEdgeX,
-      centerY: detectedLiveY
-    };
+    // Synthesize 10-slot profile from rolling priceHistoryTicks so fallback also morphs with uptrend/downtrend!
+    const slots = [];
+    const recentTicks = priceHistoryTicks.slice(-10);
+    if (recentTicks.length >= 3) {
+      const minP = Math.min.apply(null, recentTicks);
+      const maxP = Math.max.apply(null, recentTicks);
+      const span = maxP - minP;
+      const lastP = recentTicks[recentTicks.length - 1];
+      const pxScale = span > 0 ? Math.min(115, Math.max(45, chartRect.height * 0.22)) / span : 0;
+
+      for (let i = 0; i < 10; i++) {
+        const tickIdx = Math.min(recentTicks.length - 1, Math.floor((i * recentTicks.length) / 10));
+        const pVal = recentTicks[tickIdx];
+        const yCenter = detectedLiveY + (lastP - pVal) * pxScale;
+        slots.push({ topY: yCenter - 22, botY: yCenter + 22 });
+      }
+    } else {
+      for (let i = 0; i < 10; i++) {
+        slots.push({ topY: detectedLiveY - 32, botY: detectedLiveY + 32 });
+      }
+    }
+
+    return computeDynamic10CandleGeometry(slots, leftClientX, rightClientX, chartRect);
+  }
+
+  function makeCornerArmPath(vx, vy, ax, ay, bx, by, lenA, lenB) {
+    const dxA = ax - vx;
+    const dyA = ay - vy;
+    const distA = Math.hypot(dxA, dyA) || 1;
+    const actualA = Math.min(lenA, distA * 0.46);
+
+    const dxB = bx - vx;
+    const dyB = by - vy;
+    const distB = Math.hypot(dxB, dyB) || 1;
+    const actualB = Math.min(lenB, distB * 0.46);
+
+    const p1x = (vx + (dxA / distA) * actualA).toFixed(1);
+    const p1y = (vy + (dyA / distA) * actualA).toFixed(1);
+    const vxS = vx.toFixed(1);
+    const vyS = vy.toFixed(1);
+    const p2x = (vx + (dxB / distB) * actualB).toFixed(1);
+    const p2y = (vy + (dyB / distB) * actualB).toFixed(1);
+
+    return 'M ' + p1x + ' ' + p1y + ' L ' + vxS + ' ' + vyS + ' L ' + p2x + ' ' + p2y;
+  }
+
+  function stepAdaptiveLerp(cur, target, boost) {
+    const diff = target - cur;
+    const abs = Math.abs(diff);
+    let alpha = abs > 85 ? 0.86 : abs > 24 ? 0.48 : 0.26;
+    if (boost) alpha = Math.min(0.94, alpha * boost);
+    return cur + diff * alpha;
+  }
+
+  function renderDynamicScannerFrame(nowTs) {
+    const reticle = document.getElementById('po-lshape-chart-reticle');
+    if (!reticle || reticle.style.display === 'none') return;
+
+    // Sample canvas & DOM geometry every ~65ms inside requestAnimationFrame (reads WebGL buffers cleanly before clear!)
+    if (!lastCanvasSampleTs || nowTs - lastCanvasSampleTs >= 65 || !lastValidTargetGeom) {
+      lastCanvasSampleTs = nowTs;
+      const found = findPocketOptionChartBounds();
+      if (found) {
+        const chartRect = found.rect;
+        const scanned = found.canvases && found.canvases.length > 0
+          ? scanLatestCandlesOnCanvas(found.canvases, chartRect)
+          : null;
+
+        if (scanned) {
+          lastValidTargetGeom = scanned;
+          lastValidScanTs = nowTs;
+          lastValidLivePrice = detectCurrentPrice();
+        } else if (lastValidTargetGeom && nowTs - lastValidScanTs <= 950) {
+          // Hold last valid multi-candle lock briefly if a single WebGL frame flickered, shifting vertically with live price
+          const livePillY = detectLivePricePillClientY(chartRect, null, 0, 0);
+          if (livePillY !== null) {
+            const curHeadMid = (lastValidTargetGeom.topR + lastValidTargetGeom.botR) * 0.5;
+            const dy = (livePillY - curHeadMid) * 0.45;
+            lastValidTargetGeom = {
+              ...lastValidTargetGeom,
+              topR: lastValidTargetGeom.topR + dy,
+              botR: lastValidTargetGeom.botR + dy,
+              topP: lastValidTargetGeom.topP + dy * 0.4,
+              botP: lastValidTargetGeom.botP + dy * 0.4
+            };
+          }
+        } else {
+          lastValidTargetGeom = detectFallbackCandleTarget(chartRect);
+        }
+      }
+    }
+
+    if (!lastValidTargetGeom) return;
+
+    const tgt = lastValidTargetGeom;
+    if (!smoothedGeom) {
+      smoothedGeom = { ...tgt };
+    } else {
+      // Velocity-adaptive zero-lag tracking: extra fast boost on right live candle head so it NEVER falls behind!
+      smoothedGeom.xL = stepAdaptiveLerp(smoothedGeom.xL, tgt.xL, 1.0);
+      smoothedGeom.xP = stepAdaptiveLerp(smoothedGeom.xP, tgt.xP, 1.1);
+      smoothedGeom.xR = stepAdaptiveLerp(smoothedGeom.xR, tgt.xR, 1.35);
+      smoothedGeom.topL = stepAdaptiveLerp(smoothedGeom.topL, tgt.topL, 1.0);
+      smoothedGeom.botL = stepAdaptiveLerp(smoothedGeom.botL, tgt.botL, 1.0);
+      smoothedGeom.topP = stepAdaptiveLerp(smoothedGeom.topP, tgt.topP, 1.15);
+      smoothedGeom.botP = stepAdaptiveLerp(smoothedGeom.botP, tgt.botP, 1.15);
+      smoothedGeom.topR = stepAdaptiveLerp(smoothedGeom.topR, tgt.topR, 1.38);
+      smoothedGeom.botR = stepAdaptiveLerp(smoothedGeom.botR, tgt.botR, 1.38);
+    }
+
+    const g = smoothedGeom;
+    const polyPts =
+      g.xL.toFixed(1) + ',' + g.topL.toFixed(1) + ' ' +
+      g.xP.toFixed(1) + ',' + g.topP.toFixed(1) + ' ' +
+      g.xR.toFixed(1) + ',' + g.topR.toFixed(1) + ' ' +
+      g.xR.toFixed(1) + ',' + g.botR.toFixed(1) + ' ' +
+      g.xP.toFixed(1) + ',' + g.botP.toFixed(1) + ' ' +
+      g.xL.toFixed(1) + ',' + g.botL.toFixed(1);
+
+    const clipPoly = document.getElementById('po-lshape-clip-poly');
+    const contourPoly = document.getElementById('po-lshape-contour-poly');
+    const cornersPath = document.getElementById('po-lshape-corners-path');
+    const elbowsPath = document.getElementById('po-lshape-elbows-path');
+    const laserLine = document.getElementById('po-lshape-laser-line');
+    const laserWave = document.getElementById('po-lshape-laser-wave-poly');
+    const statusText = document.getElementById('po-lshape-status-text');
+
+    if (clipPoly) clipPoly.setAttribute('points', polyPts);
+    if (contourPoly) contourPoly.setAttribute('points', polyPts);
+
+    if (cornersPath) {
+      const dCorners = [
+        makeCornerArmPath(g.xL, g.topL, g.xL, g.botL, g.xP, g.topP, 26, 30),
+        makeCornerArmPath(g.xR, g.topR, g.xP, g.topP, g.xR, g.botR, 30, 26),
+        makeCornerArmPath(g.xR, g.botR, g.xR, g.topR, g.xP, g.botP, 26, 30),
+        makeCornerArmPath(g.xL, g.botL, g.xP, g.botP, g.xL, g.topL, 30, 26)
+      ].join(' ');
+      cornersPath.setAttribute('d', dCorners);
+    }
+
+    if (elbowsPath) {
+      const dElbows = [
+        makeCornerArmPath(g.xP, g.topP, g.xL, g.topL, g.xR, g.topR, 14, 14),
+        makeCornerArmPath(g.xP, g.botP, g.xL, g.botL, g.xR, g.botR, 14, 14)
+      ].join(' ');
+      elbowsPath.setAttribute('d', dElbows);
+    }
+
+    // Smooth 2.8s up-and-down sweep morphed along the 10-candle L-channel contour
+    const cycleRad = ((nowTs % 2800) / 2800) * Math.PI * 2;
+    const sweepS = 0.04 + 0.92 * (0.5 - 0.5 * Math.cos(cycleRad));
+    const goingDown = Math.sin(cycleRad) >= 0;
+    const trailDelta = goingDown ? -0.14 : 0.14;
+    const trailS = Math.max(0.0, Math.min(1.0, sweepS + trailDelta));
+
+    const lx = g.xL;
+    const ly = g.topL + (g.botL - g.topL) * sweepS;
+    const px = g.xP;
+    const py = g.topP + (g.botP - g.topP) * sweepS;
+    const rx = g.xR;
+    const ry = g.topR + (g.botR - g.topR) * sweepS;
+
+    if (laserLine) {
+      laserLine.setAttribute(
+        'points',
+        lx.toFixed(1) + ',' + ly.toFixed(1) + ' ' +
+        px.toFixed(1) + ',' + py.toFixed(1) + ' ' +
+        rx.toFixed(1) + ',' + ry.toFixed(1)
+      );
+    }
+
+    if (laserWave) {
+      const tlY = g.topL + (g.botL - g.topL) * trailS;
+      const tpY = g.topP + (g.botP - g.topP) * trailS;
+      const trY = g.topR + (g.botR - g.topR) * trailS;
+      laserWave.setAttribute(
+        'points',
+        lx.toFixed(1) + ',' + ly.toFixed(1) + ' ' +
+        px.toFixed(1) + ',' + py.toFixed(1) + ' ' +
+        rx.toFixed(1) + ',' + ry.toFixed(1) + ' ' +
+        rx.toFixed(1) + ',' + trY.toFixed(1) + ' ' +
+        px.toFixed(1) + ',' + tpY.toFixed(1) + ' ' +
+        lx.toFixed(1) + ',' + tlY.toFixed(1)
+      );
+    }
+
+    if (statusText) {
+      const midL = (g.topL + g.botL) * 0.5;
+      const midP = (g.topP + g.botP) * 0.5;
+      const midR = (g.topR + g.botR) * 0.5;
+      const textX = g.xP;
+      const textY = midP * 0.65 + ((midL + midR) * 0.5) * 0.35;
+      const rawAngle = (Math.atan2(midR - midL, Math.max(80, g.xR - g.xL)) * 180) / Math.PI;
+      const clampedAngle = Math.max(-14, Math.min(14, rawAngle * 0.55));
+      statusText.setAttribute('x', textX.toFixed(1));
+      statusText.setAttribute('y', textY.toFixed(1));
+      statusText.setAttribute('transform', 'rotate(' + clampedAngle.toFixed(1) + ' ' + textX.toFixed(1) + ' ' + textY.toFixed(1) + ')');
+    }
+  }
+
+  function startScannerAnimationLoop() {
+    if (scannerRafId !== null) return;
+    function tick(nowTs) {
+      renderDynamicScannerFrame(nowTs || performance.now());
+      scannerRafId = window.requestAnimationFrame(tick);
+    }
+    scannerRafId = window.requestAnimationFrame(tick);
   }
 
   function trackLatestChartCandles() {
-    const reticle = document.getElementById('po-lshape-chart-reticle');
-    if (!reticle || reticle.style.display === 'none' || userPinnedReticle) return;
-    if (reticle.classList.contains('po-reticle-dragging')) return;
-
-    const found = findPocketOptionChartBounds();
-    if (!found) return;
-
-    const chartRect = found.rect;
-    const reticleW = 245;
-    const reticleH = 165;
-
-    let target = found.canvas ? scanLatestCandlesOnCanvas(found.canvas, chartRect) : null;
-    if (!target) {
-      target = detectFallbackCandleTarget(chartRect);
-    }
-
-    let desiredLeft = target.rightEdgeX - reticleW;
-    let desiredTop = target.centerY - reticleH * 0.5;
-
-    // Clamp cleanly inside the chart canvas area
-    const minLeft = chartRect.left + 10;
-    const maxLeft = Math.max(minLeft, chartRect.right - reticleW - 14);
-    const minTop = chartRect.top + 16;
-    const maxTop = Math.max(minTop, chartRect.bottom - reticleH - 26);
-
-    desiredLeft = Math.max(minLeft, Math.min(maxLeft, desiredLeft));
-    desiredTop = Math.max(minTop, Math.min(maxTop, desiredTop));
-
-    if (smoothedReticleLeft === null || smoothedReticleTop === null) {
-      smoothedReticleLeft = desiredLeft;
-      smoothedReticleTop = desiredTop;
-    } else {
-      smoothedReticleLeft = smoothedReticleLeft * 0.32 + desiredLeft * 0.68;
-      smoothedReticleTop = smoothedReticleTop * 0.32 + desiredTop * 0.68;
-    }
-
-    reticle.style.right = 'auto';
-    reticle.style.left = Math.round(smoothedReticleLeft) + 'px';
-    reticle.style.top = Math.round(smoothedReticleTop) + 'px';
+    lastCanvasSampleTs = 0;
+    renderDynamicScannerFrame(performance.now());
   }
 
   function toggleLShapeChartScanner(forceState) {
     let reticle = document.getElementById('po-lshape-chart-reticle');
+    if (reticle && !reticle.querySelector('#po-lshape-dynamic-svg')) {
+      reticle.remove();
+      reticle = null;
+    }
     if (!reticle) {
       reticle = createLShapeChartReticle();
       if (!reticle) return;
       if (typeof forceState === 'boolean') {
-        reticle.style.display = forceState ? 'flex' : 'none';
+        reticle.style.display = forceState ? 'block' : 'none';
       }
     } else {
       const isCurrentlyHidden = reticle.style.display === 'none';
       const shouldShow = typeof forceState === 'boolean' ? forceState : isCurrentlyHidden;
-      reticle.style.display = shouldShow ? 'flex' : 'none';
+      reticle.style.display = shouldShow ? 'block' : 'none';
     }
 
     const visibleNow = reticle.style.display !== 'none';
     if (visibleNow) {
-      userPinnedReticle = false;
+      startScannerAnimationLoop();
       trackLatestChartCandles();
     }
     const lBtn = document.getElementById('po-lshape-toggle-btn');
@@ -746,7 +1400,8 @@
 
   function createLShapeChartReticle() {
     const existing = document.getElementById('po-lshape-chart-reticle');
-    if (existing) return existing;
+    if (existing && existing.querySelector('#po-lshape-dynamic-svg')) return existing;
+    if (existing) existing.remove();
 
     const mountRoot = document.body || document.documentElement;
     if (!mountRoot) return null;
@@ -754,62 +1409,38 @@
     const reticle = document.createElement('div');
     reticle.id = 'po-lshape-chart-reticle';
     reticle.className = 'po-lshape-chart-scanner-box';
-    reticle.title = 'Auto-tracking latest candles (Drag to move manually, Double-click to re-lock onto latest candles)';
-    reticle.style.cssText = 'position: fixed !important; left: 340px; top: 230px; z-index: 2147483645 !important; width: 245px !important; height: 165px !important; background: transparent !important; backdrop-filter: none !important; border: none !important; box-shadow: none !important; padding: 0 !important; display: flex; align-items: center; justify-content: center; user-select: none; cursor: grab; transition: left 0.25s cubic-bezier(0.16, 1, 0.3, 1), top 0.25s cubic-bezier(0.16, 1, 0.3, 1);';
+    reticle.style.cssText = 'position: fixed !important; inset: 0 !important; left: 0 !important; top: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 2147483645 !important; background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; margin: 0 !important; display: block; pointer-events: none !important; user-select: none !important; overflow: hidden !important;';
 
     reticle.innerHTML =
-      '<div class="po-l-corner po-l-tl"></div>' +
-      '<div class="po-l-corner po-l-tr"></div>' +
-      '<div class="po-l-corner po-l-bl"></div>' +
-      '<div class="po-l-corner po-l-br"></div>' +
-      '<div class="po-lshape-laser-wrap">' +
-        '<div class="po-lshape-laser-beam"></div>' +
-        '<div class="po-lshape-laser-wave"></div>' +
-      '</div>' +
-      '<span id="po-lshape-status-text" class="po-lshape-only-text">SCANNING 10/2 CANDLES</span>';
+      '<svg id="po-lshape-dynamic-svg" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;display:block;overflow:visible;pointer-events:none;">' +
+        '<defs>' +
+          '<filter id="po-lshape-neon-glow" x="-25%" y="-25%" width="150%" height="150%">' +
+            '<feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#22d3ee" flood-opacity="0.85" />' +
+          '</filter>' +
+          '<linearGradient id="po-lshape-beam-grad" x1="0%" y1="0%" x2="100%" y2="0%">' +
+            '<stop offset="0%" stop-color="#22d3ee" stop-opacity="0.08" />' +
+            '<stop offset="20%" stop-color="#22d3ee" stop-opacity="0.95" />' +
+            '<stop offset="50%" stop-color="#67e8f9" stop-opacity="1" />' +
+            '<stop offset="80%" stop-color="#22d3ee" stop-opacity="0.95" />' +
+            '<stop offset="100%" stop-color="#22d3ee" stop-opacity="0.15" />' +
+          '</linearGradient>' +
+          '<clipPath id="po-lshape-poly-clip">' +
+            '<polygon id="po-lshape-clip-poly" points="340,220 460,220 580,220 580,380 460,380 340,380" />' +
+          '</clipPath>' +
+        '</defs>' +
+        '<polygon id="po-lshape-contour-poly" points="340,220 460,220 580,220 580,380 460,380 340,380" fill="rgba(34, 211, 238, 0.02)" stroke="rgba(34, 211, 238, 0.34)" stroke-width="1.25" stroke-dasharray="6 5" stroke-linejoin="round" />' +
+        '<g clip-path="url(#po-lshape-poly-clip)">' +
+          '<polygon id="po-lshape-laser-wave-poly" points="340,260 460,260 580,260 580,242 460,242 340,242" fill="rgba(34, 211, 238, 0.16)" />' +
+          '<polyline id="po-lshape-laser-line" points="340,260 460,260 580,260" fill="none" stroke="url(#po-lshape-beam-grad)" stroke-width="2.2" filter="url(#po-lshape-neon-glow)" />' +
+        '</g>' +
+        '<path id="po-lshape-elbows-path" d="" fill="none" stroke="#22d3ee" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.85" filter="url(#po-lshape-neon-glow)" />' +
+        '<path id="po-lshape-corners-path" d="" fill="none" stroke="#22d3ee" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#po-lshape-neon-glow)" />' +
+        '<text id="po-lshape-status-text" x="460" y="300" text-anchor="middle" dominant-baseline="middle" class="po-lshape-only-text">SCANNING 10/2 CANDLES</text>' +
+      '</svg>';
 
     mountRoot.appendChild(reticle);
-
-    let isDraggingReticle = false;
-    let dragStartX = 0;
-    let dragStartY = 0;
-    let rOffsetX = 0;
-    let rOffsetY = 0;
-    reticle.addEventListener('mousedown', (e) => {
-      isDraggingReticle = true;
-      dragStartX = e.clientX;
-      dragStartY = e.clientY;
-      reticle.classList.add('po-reticle-dragging');
-      reticle.style.cursor = 'grabbing';
-      rOffsetX = e.clientX - reticle.getBoundingClientRect().left;
-      rOffsetY = e.clientY - reticle.getBoundingClientRect().top;
-    });
-    document.addEventListener('mousemove', (e) => {
-      if (!isDraggingReticle) return;
-      if (Math.abs(e.clientX - dragStartX) > 6 || Math.abs(e.clientY - dragStartY) > 6) {
-        userPinnedReticle = true;
-      }
-      const nextL = Math.max(0, e.clientX - rOffsetX);
-      const nextT = Math.max(0, e.clientY - rOffsetY);
-      reticle.style.left = nextL + 'px';
-      reticle.style.top = nextT + 'px';
-      reticle.style.right = 'auto';
-      smoothedReticleLeft = nextL;
-      smoothedReticleTop = nextT;
-    });
-    document.addEventListener('mouseup', () => {
-      if (isDraggingReticle) {
-        isDraggingReticle = false;
-        reticle.classList.remove('po-reticle-dragging');
-        reticle.style.cursor = 'grab';
-      }
-    });
-    reticle.addEventListener('dblclick', () => {
-      userPinnedReticle = false;
-      trackLatestChartCandles();
-    });
-
-    setTimeout(trackLatestChartCandles, 60);
+    startScannerAnimationLoop();
+    setTimeout(trackLatestChartCandles, 30);
     return reticle;
   }
 
@@ -833,18 +1464,10 @@
     const styleEl = document.createElement('style');
     styleEl.id = 'po-overlay-motion-styles';
     styleEl.textContent =
-      '@keyframes po-lshape-laser-sweep { 0%, 100% { top: 4%; } 50% { top: 94%; } } ' +
       '@keyframes po-radar-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } } ' +
       '@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } } ' +
-      '.po-l-corner { position: absolute; width: 28px; height: 28px; pointer-events: none; } ' +
-      '.po-l-tl { top: 0; left: 0; border-top: 3.5px solid #22d3ee; border-left: 3.5px solid #22d3ee; border-top-left-radius: 3px; filter: drop-shadow(0 0 8px #22d3ee); } ' +
-      '.po-l-tr { top: 0; right: 0; border-top: 3.5px solid #22d3ee; border-right: 3.5px solid #22d3ee; border-top-right-radius: 3px; filter: drop-shadow(0 0 8px #22d3ee); } ' +
-      '.po-l-bl { bottom: 0; left: 0; border-bottom: 3.5px solid #22d3ee; border-left: 3.5px solid #22d3ee; border-bottom-left-radius: 3px; filter: drop-shadow(0 0 8px #22d3ee); } ' +
-      '.po-l-br { bottom: 0; right: 0; border-bottom: 3.5px solid #22d3ee; border-right: 3.5px solid #22d3ee; border-bottom-right-radius: 3px; filter: drop-shadow(0 0 8px #22d3ee); } ' +
-      '.po-lshape-laser-wrap { position: absolute; left: 6px; right: 6px; top: 0; animation: po-lshape-laser-sweep 2.8s ease-in-out infinite; pointer-events: none; } ' +
-      '.po-lshape-laser-beam { width: 100%; height: 2px; background: linear-gradient(90deg, transparent, #22d3ee, #38bdf8, #22d3ee, transparent); box-shadow: 0 0 12px #22d3ee; } ' +
-      '.po-lshape-laser-wave { width: 100%; height: 20px; margin-top: -10px; background: linear-gradient(180deg, rgba(34,211,238,0.22), rgba(34,211,238,0.08), transparent); filter: blur(2px); } ' +
-      '.po-lshape-only-text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 900; letter-spacing: 0.06em; color: #67e8f9; text-transform: uppercase; text-shadow: 0 1px 6px rgba(0,0,0,0.9); pointer-events: none; } ' +
+      '#po-lshape-chart-reticle { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; pointer-events: none !important; z-index: 2147483645 !important; background: transparent !important; } ' +
+      '.po-lshape-only-text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 900; letter-spacing: 0.06em; fill: #67e8f9; color: #67e8f9; text-transform: uppercase; paint-order: stroke; stroke: rgba(2,6,23,0.88); stroke-width: 3px; filter: drop-shadow(0 1px 6px rgba(0,0,0,0.95)); pointer-events: none !important; } ' +
       '#po-ai-floating-widget.po-theme-light { background: #dfd2bf !important; border-color: #b8a287 !important; color: #0a0807 !important; box-shadow: 0 10px 30px rgba(60, 40, 20, 0.22) !important; } ' +
       '#po-ai-floating-widget.po-theme-light #po-detected-pair { color: #0a0807 !important; } ' +
       '#po-ai-floating-widget.po-theme-light .po-inner-card { background: #ede5d8 !important; border-color: #bfa98e !important; color: #0a0807 !important; }';
@@ -1273,18 +1896,23 @@
     }
   }, 1000);
 
-  // High-frequency real-time tracker (250ms) so L-Shape Scanner continuously follows the latest candles
+  // High-frequency live price history feed + rAF watchdog so L-Shape Scanner never lags behind
   setInterval(() => {
     const p = detectCurrentPrice();
     if (p && p > 0) {
       priceHistoryTicks.push(p);
-      if (priceHistoryTicks.length > 30) {
+      if (priceHistoryTicks.length > 40) {
         priceHistoryTicks.shift();
       }
     }
+    if (document.getElementById('po-lshape-chart-reticle')) {
+      startScannerAnimationLoop();
+    }
+  }, 150);
+  window.addEventListener('resize', () => {
+    smoothedGeom = null;
     trackLatestChartCandles();
-  }, 250);
-  window.addEventListener('resize', trackLatestChartCandles);
+  });
 
   window.__PO_AI_ENSURE_MOUNTED__ = function (force) {
     return createOverlayWidget(Boolean(force));

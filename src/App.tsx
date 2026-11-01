@@ -605,20 +605,23 @@ export default function App() {
       .catch((err) => console.warn('Pair change signal error:', err));
   }, [activePair]);
 
-  // 2. Real-time Tick Price Simulation Effect with AI-Confluence Momentum
+  // 2. Real-time Tick & Candle Rollover Simulation with Dynamic Uptrend / Downtrend / L-Shape Waves
   useEffect(() => {
+    let phaseTick = 0;
     const timer = setInterval(() => {
+      phaseTick += 1;
       const pair = activePairRef.current;
       const { step, decimals } = getBasePriceForPair(pair);
       const activePositionsList = activePositionsRef.current;
 
-      let tickDelta = (Math.random() - 0.49) * step * 1.5;
+      // Smoothly cycle trend bias (uptrend -> consolidation -> downtrend -> L-impulse) when no position is open
+      const waveBias = Math.sin(phaseTick * 0.14) * 0.34;
+      let tickDelta = (Math.random() - 0.5 + waveBias) * step * 1.65;
 
-      // When there is an open trade position, reflect institutional AI confluence momentum (95%+ win rate probability)
+      // When there is an open trade position, reflect institutional AI confluence momentum
       if (activePositionsList.length > 0) {
         const latestPos = activePositionsList[0];
         const isCall = latestPos.type === 'CALL';
-        // 95% probability of directional momentum in favor of the 1M strategy setup
         const favorDirection = Math.random() < 0.95;
         const multiplier = favorDirection ? (isCall ? 1.0 : -1.0) : (isCall ? -0.3 : 0.3);
         tickDelta = multiplier * step * (1.0 + Math.random() * 0.9);
@@ -627,22 +630,45 @@ export default function App() {
       const newPrice = +(currentPriceRef.current + tickDelta).toFixed(decimals);
       setCurrentPrice(newPrice);
 
+      const now = Date.now();
       setCandles((prev) => {
         if (prev.length === 0) return prev;
         const lastIndex = prev.length - 1;
         const last = prev[lastIndex];
+
+        // Spawn a fresh live candle every 10 seconds so the 10-candle scanner tracks moving candle series live
+        if (now - last.timestamp >= 10000) {
+          const freshCandle: Candle = {
+            timestamp: now,
+            timeString: new Date(now).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            }),
+            open: last.close,
+            high: Math.max(last.close, newPrice),
+            low: Math.min(last.close, newPrice),
+            close: newPrice,
+            volume: Math.floor(Math.random() * 30) + 25,
+            ema50: +(newPrice - step * 1.5).toFixed(decimals),
+            ema200: +(newPrice - step * 4).toFixed(decimals),
+            bos: false,
+          };
+          return [...prev.slice(1), freshCandle];
+        }
+
         const updatedCandle: Candle = {
           ...last,
           close: newPrice,
           high: Math.max(last.high, newPrice),
           low: Math.min(last.low, newPrice),
-          volume: last.volume + 1,
+          volume: Math.min(100, last.volume + 2),
           ema50: +(newPrice - step * 1.5).toFixed(decimals),
           ema200: +(newPrice - step * 4).toFixed(decimals),
         };
         return [...prev.slice(0, lastIndex), updatedCandle];
       });
-    }, 1000);
+    }, 750);
 
     return () => clearInterval(timer);
   }, []);
