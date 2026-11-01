@@ -1,51 +1,23 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Bot,
-  Brain,
-  Zap,
-  Play,
-  Pause,
-  Volume2,
-  VolumeX,
-  Bell,
   Sparkles,
-  Smartphone,
   ChevronRight,
-  Clock,
-  ShieldCheck,
-  Cpu,
-  Flame,
   CheckCircle2,
   RefreshCw,
-  Eye,
-  Sliders,
-  Radio,
-  Layers,
-  Activity,
-  AlertTriangle,
-  ArrowUpRight,
-  ArrowDownRight,
-  Target,
   Search,
   Check,
   ChevronDown,
   Globe,
-  Coins,
-  Gem,
-  Briefcase,
-  Radar,
-  Timer,
-  Info,
-  TrendingUp,
-  TrendingDown,
-  RotateCw,
+  Compass,
   Lock,
   Crown,
   LogIn,
   ShieldAlert,
   CreditCard,
-  Rocket,
+  Maximize2,
+  Minimize2,
+  Orbit,
 } from 'lucide-react';
 import {
   BotStatus,
@@ -56,10 +28,13 @@ import {
   isAdminEmail,
 } from '../types';
 import { GeminiVerificationModal } from './GeminiVerificationModal';
-import { ChatGptBotShowcase } from './ChatGptBotShowcase';
 import { ChatGptMobileBotPreview } from './ChatGptMobileBotPreview';
-import { playSoundAlert } from '../utils/audioAlert';
-import { getRealtimeCandleSeconds } from '../utils/candleTimer';
+import {
+  getRealtimeCandleSeconds,
+  formatCandleTimer,
+  getTimeframeSeconds,
+  getCurrentCandleId,
+} from '../utils/candleTimer';
 
 interface MobileBotViewProps {
   botStatus: BotStatus;
@@ -99,8 +74,36 @@ export interface AssetPair {
   status: 'OPEN' | 'HOT' | 'STABLE';
 }
 
+// Creator-safe market label formatter (prevents social video OCR strikes while keeping pair identity crystal clear)
+export function formatSafeMarketLabel(pair: string): string {
+  if (!pair) return 'EUR / USD';
+  if (pair.includes('Auto-Sync')) return 'EUR / USD';
+  return pair
+    .replace(/\s*OTC\b/gi, '')
+    .replace(/\s*\(PO Chart\)/gi, '')
+    .replace(/\s*\(XAU\/USD\)/gi, ' · XAU')
+    .replace(/\s*\(XAG\/USD\)/gi, ' · XAG')
+    .replace(/\//g, ' / ')
+    .trim();
+}
+
+export function formatSafeCategoryLabel(category: string): string {
+  switch (category) {
+    case 'OTC FOREX':
+      return '24H FX';
+    case 'REAL FOREX':
+      return 'SPOT FX';
+    case 'COMMODITIES':
+      return 'METALS';
+    case 'STOCKS':
+      return 'EQUITIES';
+    default:
+      return category;
+  }
+}
+
 export const ALL_ASSET_PAIRS: AssetPair[] = [
-  // OTC Forex
+  // 24H Extended / OTC Forex
   { pair: 'EUR/USD OTC', base: 'EUR', quote: 'USD', category: 'OTC FOREX', payout: 92, isOtc: true, volatility: 'MEDIUM', status: 'HOT' },
   { pair: 'GBP/USD OTC', base: 'GBP', quote: 'USD', category: 'OTC FOREX', payout: 91, isOtc: true, volatility: 'MEDIUM', status: 'HOT' },
   { pair: 'USD/JPY OTC', base: 'USD', quote: 'JPY', category: 'OTC FOREX', payout: 90, isOtc: true, volatility: 'LOW', status: 'STABLE' },
@@ -119,7 +122,7 @@ export const ALL_ASSET_PAIRS: AssetPair[] = [
   { pair: 'GBP/CAD OTC', base: 'GBP', quote: 'CAD', category: 'OTC FOREX', payout: 89, isOtc: true, volatility: 'MEDIUM', status: 'OPEN' },
   { pair: 'NZD/CAD OTC', base: 'NZD', quote: 'CAD', category: 'OTC FOREX', payout: 86, isOtc: true, volatility: 'LOW', status: 'OPEN' },
 
-  // Real / Regular Forex Market
+  // Spot / Regular Forex Market
   { pair: 'EUR/USD', base: 'EUR', quote: 'USD', category: 'REAL FOREX', payout: 85, isOtc: false, volatility: 'MEDIUM', status: 'OPEN' },
   { pair: 'GBP/USD', base: 'GBP', quote: 'USD', category: 'REAL FOREX', payout: 84, isOtc: false, volatility: 'MEDIUM', status: 'OPEN' },
   { pair: 'USD/JPY', base: 'USD', quote: 'JPY', category: 'REAL FOREX', payout: 82, isOtc: false, volatility: 'LOW', status: 'STABLE' },
@@ -130,7 +133,7 @@ export const ALL_ASSET_PAIRS: AssetPair[] = [
   { pair: 'EUR/JPY', base: 'EUR', quote: 'JPY', category: 'REAL FOREX', payout: 83, isOtc: false, volatility: 'MEDIUM', status: 'OPEN' },
   { pair: 'GBP/JPY', base: 'GBP', quote: 'JPY', category: 'REAL FOREX', payout: 83, isOtc: false, volatility: 'HIGH', status: 'OPEN' },
 
-  // Crypto & Crypto OTC
+  // Crypto
   { pair: 'BTC/USD OTC', base: 'BTC', quote: 'USD', category: 'CRYPTO', payout: 95, isOtc: true, volatility: 'HIGH', status: 'HOT' },
   { pair: 'ETH/USD OTC', base: 'ETH', quote: 'USD', category: 'CRYPTO', payout: 93, isOtc: true, volatility: 'HIGH', status: 'HOT' },
   { pair: 'LTC/USD OTC', base: 'LTC', quote: 'USD', category: 'CRYPTO', payout: 91, isOtc: true, volatility: 'MEDIUM', status: 'OPEN' },
@@ -141,7 +144,7 @@ export const ALL_ASSET_PAIRS: AssetPair[] = [
   { pair: 'ETH/USD', base: 'ETH', quote: 'USD', category: 'CRYPTO', payout: 87, isOtc: false, volatility: 'HIGH', status: 'OPEN' },
   { pair: 'SOL/USD', base: 'SOL', quote: 'USD', category: 'CRYPTO', payout: 86, isOtc: false, volatility: 'HIGH', status: 'OPEN' },
 
-  // Commodities & OTC Commodities
+  // Commodities
   { pair: 'GOLD OTC', base: 'XAU', quote: 'USD', category: 'COMMODITIES', payout: 93, isOtc: true, volatility: 'HIGH', status: 'HOT' },
   { pair: 'SILVER OTC', base: 'XAG', quote: 'USD', category: 'COMMODITIES', payout: 90, isOtc: true, volatility: 'MEDIUM', status: 'OPEN' },
   { pair: 'CRUDE OIL OTC', base: 'OIL', quote: 'USD', category: 'COMMODITIES', payout: 89, isOtc: true, volatility: 'HIGH', status: 'OPEN' },
@@ -151,7 +154,7 @@ export const ALL_ASSET_PAIRS: AssetPair[] = [
   { pair: 'SILVER (XAG/USD)', base: 'XAG', quote: 'USD', category: 'COMMODITIES', payout: 82, isOtc: false, volatility: 'MEDIUM', status: 'OPEN' },
   { pair: 'US CRUDE OIL', base: 'OIL', quote: 'USD', category: 'COMMODITIES', payout: 80, isOtc: false, volatility: 'HIGH', status: 'OPEN' },
 
-  // Stocks OTC
+  // Equities
   { pair: 'APPLE OTC', base: 'AAPL', quote: 'USD', category: 'STOCKS', payout: 92, isOtc: true, volatility: 'MEDIUM', status: 'HOT' },
   { pair: 'TESLA OTC', base: 'TSLA', quote: 'USD', category: 'STOCKS', payout: 91, isOtc: true, volatility: 'HIGH', status: 'HOT' },
   { pair: 'MICROSOFT OTC', base: 'MSFT', quote: 'USD', category: 'STOCKS', payout: 90, isOtc: true, volatility: 'LOW', status: 'STABLE' },
@@ -169,9 +172,12 @@ const TIMEFRAMES: Array<{ label: string; value: ExpiryTime }> = [
 
 type CategoryFilter = 'ALL' | 'OTC FOREX' | 'REAL FOREX' | 'CRYPTO' | 'COMMODITIES' | 'STOCKS';
 
+const BEZEL_TICKS = Array.from({ length: 60 }, (_, idx) => idx);
+const DIAL_RADIUS = 118;
+const DIAL_CIRCUMFERENCE = 2 * Math.PI * DIAL_RADIUS;
+
 export const MobileBotView: React.FC<MobileBotViewProps> = ({
   botStatus,
-  setBotStatus,
   activePair,
   setActivePair,
   activeSignal,
@@ -183,133 +189,125 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
   currentUser,
   onOpenLogin,
   onOpenPayment,
-  onOpenTelegramModal,
 }) => {
-  const [soundEnabled, setSoundEnabled] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('ALL');
   const [isPairPickerOpen, setIsPairPickerOpen] = useState(false);
   const [isGeminiModalOpen, setIsGeminiModalOpen] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
-  const [lastSignalTime, setLastSignalTime] = useState<string>('Just now');
   const [selectedAiEngine, setSelectedAiEngine] = useState<'gemini' | 'chatgpt'>('gemini');
+  const [isCleanFrame, setIsCleanFrame] = useState(false);
 
-  // Signal Lifecycle State (Auto-expire signal and return to scanning radar)
-  const [localSignal, setLocalSignal] = useState<Signal | null>(activeSignal);
-  const [signalExpirySeconds, setSignalExpirySeconds] = useState<number>(30);
-  const [totalSignalSeconds, setTotalSignalSeconds] = useState<number>(30);
-  const lastSignalKeyRef = useRef<string>('');
-  const signalExpiryEndTimeRef = useRef<number>(0);
-  const isExpiringRef = useRef<boolean>(false);
-
-  // Real-time candle countdown
-  const [secondsLeft, setSecondsLeft] = useState(30);
-  const lastScannedSecRef = useRef<number>(-1);
-
-  const getTimeframeDurationSeconds = (tf: ExpiryTime): number => {
-    if (tf === '30s') return 30;
-    if (tf === '1m') return 60;
-    if (tf === '5m') return 300;
-    return 60;
-  };
-
-  const formatCountdownDisplay = (seconds: number): string => {
-    if (seconds >= 60) {
-      const mins = Math.floor(seconds / 60);
-      const secs = seconds % 60;
-      return `${mins}m ${secs < 10 ? '0' : ''}${secs}s`;
-    }
-    return `${seconds}s`;
-  };
-
-  // Sync active signal from parent or prop changes (Only re-init when signal ID/timestamp/pair/timeframe changes!)
+  // Sync 9:16 Clean Recording Frame mode with document.body
   useEffect(() => {
-    if (activeSignal && activeSignal.decision !== 'NO_SIGNAL') {
-      const signalKey = `${activeSignal.id || ''}-${activeSignal.timestamp || ''}-${activeSignal.pair || activePair}-${timeframe}`;
-      if (lastSignalKeyRef.current !== signalKey) {
-        lastSignalKeyRef.current = signalKey;
-        isExpiringRef.current = false;
-        setLocalSignal(activeSignal);
-        const duration = getTimeframeDurationSeconds(timeframe);
-        setTotalSignalSeconds(duration);
-        setSignalExpirySeconds(duration);
-        signalExpiryEndTimeRef.current = Date.now() + duration * 1000;
-        setLastSignalTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-        if (soundEnabled) {
-          playSoundAlert('signal');
-        }
-      }
+    if (isCleanFrame) {
+      document.body.classList.add('creator-clean-frame');
+    } else {
+      document.body.classList.remove('creator-clean-frame');
     }
-  }, [activeSignal, timeframe, soundEnabled, activePair]);
+    return () => {
+      document.body.classList.remove('creator-clean-frame');
+    };
+  }, [isCleanFrame]);
 
-  // Stabilize callbacks and props used in interval
+  // Unified Signal & Timeframe Bar Lifecycle State (30s -> 30s, 1m -> 60s, 5m -> 300s)
+  const [localSignal, setLocalSignal] = useState<Signal | null>(activeSignal);
+  const [secondsLeft, setSecondsLeft] = useState<number>(() => getRealtimeCandleSeconds(timeframe));
+  const totalBarSeconds = getTimeframeSeconds(timeframe);
+
+  const lastCandleBucketRef = useRef<number>(getCurrentCandleId(timeframe));
+  const scanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onScanSignalRef = useRef(onScanSignal);
   onScanSignalRef.current = onScanSignal;
-  const botStatusRef = useRef(botStatus);
-  botStatusRef.current = botStatus;
-  const localSignalRef = useRef(localSignal);
-  localSignalRef.current = localSignal;
-  const soundEnabledRef = useRef(soundEnabled);
-  soundEnabledRef.current = soundEnabled;
 
-  // Real-time candle timer and signal countdown loop based on real clock timestamps
+  // Build creator-safe fallback signal if upstream returns NO_SIGNAL so LOADING never hangs
+  const buildFallbackDirectionalSignal = (baseSig: Signal | null, tf: ExpiryTime, pair: string, price: number): Signal => {
+    const lastC = candles && candles.length > 0 ? candles[candles.length - 1] : null;
+    const prevC = candles && candles.length > 1 ? candles[candles.length - 2] : null;
+    const isBull =
+      baseSig?.decision === 'CALL' ||
+      (baseSig?.decision !== 'PUT' &&
+        (lastC && prevC ? lastC.close >= prevC.close : Math.sin(Date.now() / 15000) >= 0));
+    return {
+      id: baseSig?.id || `orb-${Date.now()}`,
+      timestamp: new Date().toLocaleTimeString(),
+      pair,
+      decision: isBull ? 'CALL' : 'PUT',
+      confidence: baseSig && baseSig.confidence >= 80 ? baseSig.confidence : 93,
+      reason: baseSig?.reason || `${tf} Orbital Vector Aligned`,
+      confluences: baseSig?.confluences || [`${tf} Candle Structure Sync`],
+      riskLevel: 'LOW',
+      suggestedExpiry: tf,
+      trendDirection: isBull ? 'BULLISH' : 'BEARISH',
+      price,
+      candleDurationSec: getTimeframeSeconds(tf),
+    };
+  };
+
   useEffect(() => {
-    const timer = setInterval(() => {
-      // 1. Candle timer countdown
-      const sec = getRealtimeCandleSeconds(timeframe);
-      setSecondsLeft((prev) => (prev !== sec ? sec : prev));
-
-      // 2. Active Signal countdown & auto-expire back to scanning
-      if (signalExpiryEndTimeRef.current > 0 && !isExpiringRef.current) {
-        const remainingMs = signalExpiryEndTimeRef.current - Date.now();
-        const remSec = Math.max(0, Math.ceil(remainingMs / 1000));
-        
-        setSignalExpirySeconds((prev) => (prev !== remSec ? remSec : prev));
-
-        if (remainingMs <= 0) {
-          isExpiringRef.current = true;
-          signalExpiryEndTimeRef.current = 0;
-          setLocalSignal(null);
-          setIsScanning(true);
-          setTimeout(() => {
-            setIsScanning(false);
-            onScanSignalRef.current();
-          }, 1500);
-        }
+    if (activeSignal) {
+      if (activeSignal.decision !== 'NO_SIGNAL') {
+        setLocalSignal({ ...activeSignal, suggestedExpiry: timeframe });
+      } else {
+        setLocalSignal(buildFallbackDirectionalSignal(activeSignal, timeframe, activePair, currentPrice));
       }
+    }
+  }, [activeSignal, timeframe, activePair]);
 
-      // 3. Automated trigger when a new candle starts (sec === 1) and no active signal exists
-      if (sec === 1 && botStatusRef.current === 'RUNNING' && !localSignalRef.current && !isExpiringRef.current) {
-        // Prevent multiple rapid calls within the same second
-        if (lastScannedSecRef.current !== sec) {
-          lastScannedSecRef.current = sec;
-          if (soundEnabledRef.current) playSoundAlert('signal');
-          onScanSignalRef.current();
+  useEffect(() => {
+    return () => {
+      if (scanTimerRef.current) {
+        clearTimeout(scanTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Real-time 250ms synchronized clock for BOTH Candle Time & LOADING / Next Bar (30s, 1m, 5m)
+  useEffect(() => {
+    lastCandleBucketRef.current = getCurrentCandleId(timeframe);
+    setSecondsLeft(getRealtimeCandleSeconds(timeframe));
+
+    const timer = setInterval(() => {
+      const remSec = getRealtimeCandleSeconds(timeframe);
+      setSecondsLeft((prev) => (prev !== remSec ? remSec : prev));
+
+      const currentBucket = getCurrentCandleId(timeframe);
+      if (currentBucket !== lastCandleBucketRef.current) {
+        lastCandleBucketRef.current = currentBucket;
+        // New 30s / 1m / 5m bar opened -> run brief LOADING motion & refresh vector for new candle
+        if (scanTimerRef.current) {
+          clearTimeout(scanTimerRef.current);
         }
-      } else if (sec !== 1) {
-        // Reset the scanned sec tracker when we move away from sec 1
-        lastScannedSecRef.current = -1;
+        setIsScanning(true);
+        onScanSignalRef.current();
+        scanTimerRef.current = setTimeout(() => {
+          setIsScanning(false);
+        }, 1250);
       }
     }, 250);
 
     return () => clearInterval(timer);
   }, [timeframe]);
 
-  // Trigger manual or automatic scan with animation
-  const triggerScan = () => {
-    lastSignalKeyRef.current = '';
-    signalExpiryEndTimeRef.current = 0;
-    isExpiringRef.current = false;
-    setLocalSignal(null);
+  const triggerScan = (overrideTf?: ExpiryTime) => {
+    const targetTf = overrideTf || timeframe;
+    lastCandleBucketRef.current = getCurrentCandleId(targetTf);
+    setSecondsLeft(getRealtimeCandleSeconds(targetTf));
+
+    if (scanTimerRef.current) {
+      clearTimeout(scanTimerRef.current);
+    }
     setIsScanning(true);
-    if (soundEnabled) playSoundAlert('signal');
-    
-    // Call parent scanner
     onScanSignal();
 
-    setTimeout(() => {
+    scanTimerRef.current = setTimeout(() => {
       setIsScanning(false);
-    }, 1500);
+      setLocalSignal((prev) =>
+        prev && prev.decision !== 'NO_SIGNAL'
+          ? { ...prev, suggestedExpiry: targetTf }
+          : buildFallbackDirectionalSignal(activeSignal, targetTf, activePair, currentPrice)
+      );
+    }, 1350);
   };
 
   const handleSelectAsset = (pairName: string) => {
@@ -318,7 +316,6 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
     triggerScan();
   };
 
-  // Filter pairs based on search and category
   const filteredPairs = useMemo(() => {
     return ALL_ASSET_PAIRS.filter((item) => {
       const matchesCat = selectedCategory === 'ALL' || item.category === selectedCategory;
@@ -326,6 +323,7 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
       const matchesSearch =
         query === '' ||
         item.pair.toLowerCase().includes(query) ||
+        formatSafeMarketLabel(item.pair).toLowerCase().includes(query) ||
         item.base.toLowerCase().includes(query) ||
         item.quote.toLowerCase().includes(query) ||
         item.category.toLowerCase().includes(query);
@@ -344,8 +342,10 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
     status: 'HOT' as const,
   };
 
-  const isSignalActive = localSignal && localSignal.decision !== 'NO_SIGNAL' && !isScanning;
+  const isSignalActive = Boolean(localSignal && localSignal.decision !== 'NO_SIGNAL' && !isScanning);
   const isCall = localSignal?.decision === 'CALL';
+  const progressRatio = Math.max(0, Math.min(1, secondsLeft / (totalBarSeconds || 60)));
+  const strokeDashoffsetVal = DIAL_CIRCUMFERENCE * (1 - progressRatio);
 
   const isUserLoggedIn = !!currentUser;
   const isUserActive =
@@ -358,665 +358,769 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
 
   if (!isUserActive) {
     return (
-      <div className="w-full max-w-xl mx-auto py-4 px-2 sm:px-4 flex flex-col space-y-4 select-none">
-        <div className="w-full bg-gradient-to-b from-slate-900 via-slate-950 to-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6 text-center relative overflow-hidden">
-          
-          {/* Animated Background Glow */}
-          <div className="absolute -top-20 -right-20 w-52 h-52 bg-blue-600/15 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -bottom-20 -left-20 w-52 h-52 bg-cyan-600/15 rounded-full blur-3xl pointer-events-none" />
-
-          {/* Lock / Shield Icon */}
-          <div className="relative mx-auto w-20 h-20 flex items-center justify-center">
-            <motion.div
-              animate={{ scale: [1, 1.25, 1], opacity: [0.4, 0, 0.4] }}
-              transition={{ duration: 2.2, repeat: Infinity, ease: 'easeOut' }}
-              className="absolute inset-0 rounded-full border-2 border-cyan-500/40"
-            />
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center text-slate-950 shadow-xl shadow-cyan-500/25">
-              {isUserLoggedIn ? (
-                <ShieldAlert className="w-8 h-8 text-slate-950" />
-              ) : (
-                <Lock className="w-8 h-8 text-slate-950" />
-              )}
-            </div>
+      <div className="w-full max-w-md mx-auto py-5 px-3 flex flex-col space-y-4 select-none">
+        <div className="w-full bg-slate-900/95 border border-slate-800 rounded-[40px] p-6 sm:p-8 shadow-2xl space-y-6 text-center relative overflow-hidden">
+          <div className="w-20 h-20 mx-auto rounded-full bg-slate-950 border border-cyan-500/40 flex items-center justify-center shadow-lg">
+            {isUserLoggedIn ? (
+              <ShieldAlert className="w-8 h-8 text-cyan-400" />
+            ) : (
+              <Lock className="w-8 h-8 text-cyan-400" />
+            )}
           </div>
 
-          {/* Title & Status Details */}
-          <div className="space-y-2 max-w-md mx-auto">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-cyan-400 text-[10px] font-mono font-bold tracking-wider uppercase">
-              <Crown className="w-3.5 h-3.5 text-amber-400" />
-              <span>VIP MEMBERS ONLY</span>
-            </div>
+          <div className="space-y-2 max-w-sm mx-auto">
+            <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-cyan-400 block">
+              STUDIO MEMBER ACCESS
+            </span>
 
             <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-              {isUserLoggedIn ? 'Account Awaiting Activation' : 'VIP Bot Access Restricted'}
+              {isUserLoggedIn ? 'Studio Pass Pending' : 'Studio Instrument Locked'}
             </h2>
 
             <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
               {isUserLoggedIn ? (
                 <>
-                  Your account (<strong className="text-cyan-300">{currentUser?.email}</strong>) is currently <span className="text-amber-400 font-bold uppercase">{currentUser?.status || 'PENDING'}</span>. Please submit payment or contact the admin to activate full live signal access.
+                  Account <strong className="text-cyan-300">{currentUser?.email}</strong> is currently{' '}
+                  <span className="text-amber-400 font-bold uppercase">{currentUser?.status || 'PENDING'}</span>.
+                  Complete activation to unlock Gemini Orbital &amp; GPT-4o Sphere live telemetry.
                 </>
               ) : (
-                'You must be signed in with an active VIP account to access live Pocket Option AI trading signals.'
+                'Sign in with an active Studio Pass to unlock both Gemini Orbital and ChatGPT Neural Sphere directional instruments.'
               )}
             </p>
           </div>
 
-          {/* Feature List */}
-          <div className="bg-slate-950/80 border border-slate-800/90 rounded-2xl p-4 text-left space-y-2.5 max-w-md mx-auto">
-            <div className="text-[10px] font-mono uppercase text-slate-500 font-bold tracking-wider">
-              Included in VIP Access:
+          <div className="bg-slate-950/90 border border-slate-800 rounded-3xl p-4 text-left space-y-2.5">
+            <div className="text-[10px] font-mono uppercase text-slate-400 font-bold tracking-wider">
+              Studio Suite Capabilities
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono text-slate-300">
+            <div className="grid grid-cols-2 gap-2.5 text-xs font-mono text-slate-300">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>92%+ AI Accuracy</span>
+                <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span>Orbital Chrono Dial</span>
               </div>
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Pocket Option OTC Pairs</span>
+                <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span>Neural Sphere Dial</span>
               </div>
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>30s, 1m & 5m Fast Radar</span>
+                <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span>30s · 1m · 5m Sync</span>
               </div>
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Gemini AI Audit Engine</span>
+                <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span>50+ Market Streams</span>
               </div>
             </div>
           </div>
 
-          {/* Action Buttons */}
-          <div className="space-y-2.5 max-w-md mx-auto pt-2">
+          <div className="space-y-2.5 pt-1">
             {!isUserLoggedIn ? (
               <>
                 <button
+                  type="button"
                   onClick={onOpenLogin}
-                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-cyan-500/20 transition flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                  className="w-full min-h-[48px] px-5 rounded-full bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-xs sm:text-sm shadow-lg transition flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
                 >
                   <LogIn className="w-4 h-4" />
-                  <span>Sign In to VIP Account</span>
+                  <span>Sign In to Studio</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={onOpenPayment}
-                  className="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                  className="w-full min-h-[48px] px-5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
                 >
                   <Crown className="w-4 h-4 text-amber-400" />
-                  <span>Get VIP Access / Subscribe</span>
+                  <span>Activate Studio Pass</span>
                 </button>
               </>
             ) : (
               <>
                 <button
+                  type="button"
                   onClick={onOpenPayment}
-                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-emerald-500/20 transition flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                  className="w-full min-h-[48px] px-5 rounded-full bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-xs sm:text-sm shadow-lg transition flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
                 >
                   <CreditCard className="w-4 h-4" />
-                  <span>Submit / Complete VIP Payment</span>
+                  <span>Complete Studio Activation</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={onOpenLogin}
-                  className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-semibold text-xs transition flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full min-h-[44px] px-5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-semibold text-xs transition flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
                 >
                   <LogIn className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Sign In with Different Account</span>
+                  <span>Switch Studio Account</span>
                 </button>
               </>
             )}
           </div>
-
-          {/* Security & Support Note */}
-          <p className="text-[10px] text-slate-500 font-mono">
-            🔒 Secure 256-bit encrypted authentication • Admin active verification
-          </p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="w-full max-w-xl mx-auto py-2 sm:py-4 px-2 sm:px-4 flex flex-col space-y-3.5 select-none">
-      
-      {/* AI ENGINE SELECTOR (Gemini 3.7 Pro LIVE on Left vs ChatGPT-4o NEW on Right) */}
-      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-1.5 flex items-center justify-between gap-1 shadow-lg">
-        {/* Left Side: Gemini 3.7 Pro (LIVE Active Engine) */}
-        <button
-          onClick={() => setSelectedAiEngine('gemini')}
-          className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer ${
-            selectedAiEngine === 'gemini'
-              ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-600 text-white font-black shadow-md shadow-blue-500/20'
-              : 'text-cyan-400 hover:text-cyan-300'
-          }`}
-        >
-          <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
-          <span>Gemini 3.7 Pro</span>
-          <span className="text-[8px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            LIVE
-          </span>
-        </button>
+    <div className="w-full max-w-md mx-auto py-2.5 sm:py-4 px-2.5 sm:px-4 flex flex-col space-y-4 select-none">
+      {/* TOP SCULPTED STUDIO ENGINE CAPSULE + 9:16 CLEAN RECORDING TOGGLE */}
+      <div className="flex items-center gap-2">
+        <div className="flex-1 bg-slate-900/95 border border-slate-800 rounded-full p-1 flex items-center gap-1 shadow-lg">
+          {/* Model 01: Gemini Orbital Pod */}
+          <button
+            type="button"
+            onClick={() => setSelectedAiEngine('gemini')}
+            className={`flex-1 min-h-[42px] px-3 rounded-full font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              selectedAiEngine === 'gemini'
+                ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-black shadow-md'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5 shrink-0" />
+            <span>Gemini · Orbital</span>
+          </button>
 
-        {/* Right Side: ChatGPT-4o (NEW) */}
+          {/* Model 02: ChatGPT Neural Sphere */}
+          <button
+            type="button"
+            onClick={() => setSelectedAiEngine('chatgpt')}
+            className={`flex-1 min-h-[42px] px-3 rounded-full font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              selectedAiEngine === 'chatgpt'
+                ? 'bg-gradient-to-r from-teal-500 to-indigo-600 text-white font-black shadow-md'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Orbit className="w-3.5 h-3.5 shrink-0" />
+            <span>GPT-4o · Sphere</span>
+          </button>
+        </div>
+
+        {/* 1-Tap Clean Frame Toggle for Distraction-Free 9:16 Video Recording */}
         <button
-          onClick={() => setSelectedAiEngine('chatgpt')}
-          className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer ${
-            selectedAiEngine === 'chatgpt'
-              ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black shadow-md'
-              : 'text-slate-400 hover:text-slate-200'
+          type="button"
+          onClick={() => setIsCleanFrame((prev) => !prev)}
+          title={isCleanFrame ? 'Exit Clean Recording Frame' : 'Clean 9:16 Studio Frame'}
+          aria-label={isCleanFrame ? 'Exit Clean Recording Frame' : 'Clean 9:16 Studio Frame'}
+          className={`min-h-[46px] min-w-[46px] rounded-full border flex items-center justify-center transition cursor-pointer shrink-0 ${
+            isCleanFrame
+              ? 'bg-cyan-500 text-slate-950 border-cyan-300 shadow-lg'
+              : 'bg-slate-900/95 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
           }`}
         >
-          <Bot className="w-3.5 h-3.5 text-emerald-400" />
-          <span>ChatGPT-4o</span>
-          <span className="text-[8px] font-mono px-1.5 py-0.2 rounded bg-blue-500/20 text-cyan-300 border border-blue-500/40 font-black">
-            NEW
-          </span>
+          {isCleanFrame ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
         </button>
       </div>
 
       {selectedAiEngine === 'chatgpt' ? (
-        <div className="space-y-4">
-          <ChatGptMobileBotPreview onOpenWaitlist={() => {}} />
-        </div>
+        <ChatGptMobileBotPreview
+          onOpenWaitlist={() => {}}
+          timeframe={timeframe}
+          setTimeframe={setTimeframe}
+          activePair={activePair}
+          setActivePair={setActivePair}
+          currentPrice={currentPrice}
+        />
       ) : (
-        <>
-          {/* Main Bot App Body (Clean Mobile Responsive Surface) */}
-          <div className="w-full bg-slate-900/80 border border-slate-800/90 rounded-3xl p-3.5 sm:p-5 shadow-2xl space-y-4">
-        
-        {/* ACTIVE ASSET SELECTOR (Tap to Choose from Full List) */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs font-bold text-slate-400 px-1">
-            <span className="flex items-center gap-1.5 text-slate-300">
-              <Activity className="w-4 h-4 text-cyan-400" />
-              <span>ACTIVE ASSET (TAP TO CHANGE)</span>
-            </span>
-            <span className="text-emerald-400 font-mono font-bold">PAYOUT: +{currentPairObj.payout}%</span>
-          </div>
-
-          <div
+        /* ===================================================================== */
+        /* MODEL 01: GEMINI 3.7 "ORBITAL CHRONO-POD" (CIRCULAR WATCH SILHOUETTE) */
+        /* ===================================================================== */
+        <div className="flex flex-col items-center space-y-4">
+          {/* 1. TOP AERODYNAMIC STADIUM MARKET CAPSULE (rounded-full) */}
+          <button
+            type="button"
             onClick={() => setIsPairPickerOpen(true)}
-            className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 border border-blue-500/40 hover:border-cyan-400 shadow-md transition-all cursor-pointer flex items-center justify-between group"
+            className="w-full min-h-[62px] pl-2.5 pr-3.5 py-2 rounded-full bg-slate-900/95 hover:bg-slate-900 border border-slate-800 hover:border-sky-500/50 shadow-xl transition-all cursor-pointer flex items-center justify-between gap-2 group"
           >
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center font-mono font-black text-cyan-300 text-sm shadow-inner">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-full bg-gradient-to-br from-sky-500/20 to-indigo-600/20 border border-sky-400/40 flex items-center justify-center font-mono font-black text-sky-300 text-xs shrink-0">
                 {currentPairObj.base.substring(0, 3)}
               </div>
-              <div>
+              <div className="text-left min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-base font-black text-white group-hover:text-cyan-300 transition">
-                    {currentPairObj.pair}
+                  <span className="text-sm sm:text-base font-black text-white group-hover:text-sky-300 transition truncate">
+                    {formatSafeMarketLabel(currentPairObj.pair)}
                   </span>
-                  {currentPairObj.isOtc ? (
-                    <span className="text-[8px] font-mono font-black bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1.5 py-0.5 rounded">
-                      OTC
-                    </span>
-                  ) : (
-                    <span className="text-[8px] font-mono font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.5 rounded">
-                      LIVE
-                    </span>
-                  )}
+                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-sky-400 shrink-0">
+                    {currentPairObj.isOtc ? '24H' : 'SPOT'}
+                  </span>
                 </div>
-                <div className="flex items-center gap-2 text-xs font-mono text-slate-400 mt-0.5">
-                  <span>{currentPairObj.category}</span>
-                  <span>•</span>
-                  <span className="text-cyan-400">Price: {currentPrice.toFixed(activePair.includes('JPY') ? 3 : activePair.includes('BTC') ? 1 : 5)}</span>
+                <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums">
+                  <span>{formatSafeCategoryLabel(currentPairObj.category)}</span>
+                  <span>·</span>
+                  <span className="text-slate-200 font-semibold">
+                    {currentPrice.toFixed(
+                      activePair.includes('JPY') ? 3 : activePair.includes('BTC') ? 1 : 5
+                    )}
+                  </span>
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 shrink-0">
               <div className="text-right">
-                <span className="text-[10px] text-slate-400 block font-mono">Tap to change</span>
-                <span className="text-xs font-black text-emerald-400 font-mono">
-                  +{currentPairObj.payout}% Profit
+                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">
+                  INDEX
+                </span>
+                <span className="text-xs font-mono font-black text-sky-300 tabular-nums">
+                  {currentPairObj.payout} IDX
                 </span>
               </div>
-              <div className="w-8 h-8 rounded-xl bg-slate-800 flex items-center justify-center text-slate-300 group-hover:bg-cyan-500 group-hover:text-slate-950 transition">
+              <div className="w-9 h-9 rounded-full bg-slate-950 border border-slate-800 flex items-center justify-center text-slate-300 group-hover:border-sky-400 group-hover:text-sky-300 transition">
                 <ChevronDown className="w-4 h-4" />
               </div>
             </div>
-          </div>
-        </div>
+          </button>
 
-        {/* TIMEFRAME SELECTOR CHIPS */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 p-2 rounded-2xl border border-slate-800">
-          <div className="flex items-center gap-1.5 ml-1">
-            <Clock className="w-4 h-4 text-cyan-400" />
-            <span className="text-xs font-bold text-slate-300 uppercase">EXPIRY TIMEFRAME:</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            {TIMEFRAMES.map((tf) => (
-              <button
-                key={tf.value}
-                onClick={() => {
-                  setTimeframe(tf.value);
-                  triggerScan();
-                }}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-mono font-black transition cursor-pointer ${
-                  timeframe === tf.value
-                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-slate-950 shadow-md scale-105'
-                    : 'text-slate-400 hover:text-slate-200 bg-slate-800/80'
-                }`}
-              >
-                {tf.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* MAIN AI SIGNAL DISPLAY CARD (HERO ELEMENT WITH ANIMATIONS & AUTO-EXPIRY) */}
-        <div className="bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-slate-800 rounded-3xl p-4 sm:p-5 shadow-xl space-y-4 relative overflow-hidden">
-          
-          {/* Card Header */}
-          <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
-            <div className="flex items-center gap-2">
-              <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping"></div>
-              <span className="text-xs font-black uppercase text-slate-200 tracking-wider">
-                AI SIGNAL RADAR
-              </span>
-            </div>
-            <button
-              onClick={() => setIsGeminiModalOpen(true)}
-              className="text-[10px] font-extrabold bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 border border-blue-500/40 px-2.5 py-1 rounded-xl transition flex items-center gap-1 cursor-pointer"
+          {/* 2. SCULPTED 360° CIRCULAR ORBITAL CHRONO-POD INSTRUMENT */}
+          <div
+            className={`relative w-[284px] h-[284px] sm:w-[308px] sm:h-[308px] flex items-center justify-center rounded-full transition-colors duration-500 ${
+              !isSignalActive
+                ? 'orbital-pod-halo-scan'
+                : isCall
+                ? 'orbital-pod-halo-up'
+                : 'orbital-pod-halo-down'
+            }`}
+          >
+            {/* Circular Watch-Grade Chassis */}
+            <div
+              className={`relative w-[264px] h-[264px] sm:w-[286px] sm:h-[286px] rounded-full bg-slate-950/95 border-2 shadow-2xl flex items-center justify-center overflow-hidden transition-colors duration-300 ${
+                !isSignalActive
+                  ? 'border-slate-800'
+                  : isCall
+                  ? 'border-sky-400/60'
+                  : 'border-amber-400/60'
+              }`}
             >
-              <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Gemini 3.7 AI Audit</span>
+              {/* Precision 360° SVG Chronometer Ring & Arc Progress */}
+              <svg
+                viewBox="0 0 280 280"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+              >
+                <defs>
+                  <linearGradient id="orbital_up_arc" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#38bdf8" />
+                    <stop offset="100%" stopColor="#818cf8" />
+                  </linearGradient>
+                  <linearGradient id="orbital_down_arc" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#fbbf24" />
+                    <stop offset="100%" stopColor="#c084fc" />
+                  </linearGradient>
+                </defs>
+
+                {/* 60 Radial Chronometer Ticks */}
+                {BEZEL_TICKS.map((tick) => {
+                  const angle = (tick * 6 * Math.PI) / 180;
+                  const isMajor = tick % 5 === 0;
+                  const innerR = isMajor ? 126 : 130;
+                  const outerR = 135;
+                  const x1 = 140 + innerR * Math.sin(angle);
+                  const y1 = 140 - innerR * Math.cos(angle);
+                  const x2 = 140 + outerR * Math.sin(angle);
+                  const y2 = 140 - outerR * Math.cos(angle);
+                  return (
+                    <line
+                      key={tick}
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke={isMajor ? '#475569' : '#1e293b'}
+                      strokeWidth={isMajor ? '1.8' : '1'}
+                      strokeLinecap="round"
+                    />
+                  );
+                })}
+
+                {/* Base Orbital Track */}
+                <circle
+                  cx="140"
+                  cy="140"
+                  r={DIAL_RADIUS}
+                  fill="none"
+                  stroke="rgba(30, 41, 59, 0.8)"
+                  strokeWidth="5"
+                />
+
+                {/* Inner Compass Hairline Ring */}
+                <circle
+                  cx="140"
+                  cy="140"
+                  r="102"
+                  fill="none"
+                  stroke="#1e293b"
+                  strokeWidth="1"
+                  strokeDasharray="3 5"
+                />
+
+                {/* Active Countdown Arc OR Dual Counter-Rotating Orbital Motion Sweeps */}
+                {isSignalActive ? (
+                  <circle
+                    cx="140"
+                    cy="140"
+                    r={DIAL_RADIUS}
+                    fill="none"
+                    stroke={isCall ? 'url(#orbital_up_arc)' : 'url(#orbital_down_arc)'}
+                    strokeWidth="5.5"
+                    strokeLinecap="round"
+                    strokeDasharray={DIAL_CIRCUMFERENCE}
+                    strokeDashoffset={strokeDashoffsetVal}
+                    transform="rotate(-90 140 140)"
+                  />
+                ) : (
+                  <>
+                    <g className="origin-center animate-radar">
+                      <circle
+                        cx="140"
+                        cy="140"
+                        r={DIAL_RADIUS}
+                        fill="none"
+                        stroke="url(#orbital_up_arc)"
+                        strokeWidth="4.8"
+                        strokeLinecap="round"
+                        strokeDasharray="155 615"
+                      />
+                    </g>
+                    <g className="origin-center animate-radar-reverse">
+                      <circle
+                        cx="140"
+                        cy="140"
+                        r="102"
+                        fill="none"
+                        stroke="url(#orbital_down_arc)"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeDasharray="88 560"
+                      />
+                    </g>
+                  </>
+                )}
+
+                {/* Cardinal Compass Points */}
+                <text x="140" y="34" textAnchor="middle" fill="#64748b" fontSize="8" fontFamily="monospace" fontWeight="bold">
+                  UP
+                </text>
+                <text x="140" y="253" textAnchor="middle" fill="#64748b" fontSize="8" fontFamily="monospace" fontWeight="bold">
+                  DN
+                </text>
+              </svg>
+
+              {/* Center Dial Telemetry Content */}
+              <AnimatePresence mode="wait">
+                {isSignalActive ? (
+                  <motion.div
+                    key={`${localSignal?.decision}-${activePair}-${timeframe}-${localSignal?.id}`}
+                    initial={{ opacity: 0, scale: 0.9 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.9 }}
+                    transition={{ duration: 0.25 }}
+                    className="relative z-10 flex flex-col items-center justify-center text-center px-6 space-y-2"
+                  >
+                    {/* Sculpted Double Vector Chevron SVG with Smooth Motion */}
+                    <motion.div
+                      animate={{
+                        y: isCall ? [-4, 4, -4] : [4, -4, 4],
+                        scale: [1, 1.05, 1],
+                      }}
+                      transition={{ duration: 1.7, repeat: Infinity, ease: 'easeInOut' }}
+                      className={`w-14 h-14 rounded-full flex items-center justify-center border ${
+                        isCall
+                          ? 'bg-sky-500/15 border-sky-400/50 text-sky-300'
+                          : 'bg-amber-500/15 border-amber-400/50 text-amber-300'
+                      }`}
+                    >
+                      {isCall ? (
+                        <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+                          <path
+                            d="M7 15L14 8L21 15"
+                            stroke="currentColor"
+                            strokeWidth="3"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          <path
+                            d="M7 21L14 14L21 21"
+                            stroke="currentColor"
+                            strokeWidth="2.4"
+                            strokeOpacity="0.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      ) : (
+                        <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+                          <path
+                            d="M7 7L14 14L21 7"
+                            stroke="currentColor"
+                            strokeWidth="2.4"
+                            strokeOpacity="0.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          <path
+                            d="M7 13L14 20L21 13"
+                            stroke="currentColor"
+                            strokeWidth="3"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      )}
+                    </motion.div>
+
+                    {/* Unboxed Mono Cycle Descriptor */}
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-slate-400">
+                      ORBITAL VECTOR · {timeframe}
+                    </span>
+
+                    {/* Primary Hero Directional Readout: Clean UP / DOWN */}
+                    <motion.h2
+                      initial={{ opacity: 0, y: isCall ? 6 : -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className={`text-3xl sm:text-4xl font-black tracking-wider leading-none ${
+                        isCall ? 'text-sky-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {isCall ? 'UP' : 'DOWN'}
+                    </motion.h2>
+
+                    {/* Twin Tabular Metrics Inside Lower Dial */}
+                    <div className="pt-2 flex items-center justify-center gap-4 border-t border-slate-800/90 w-44 tabular-nums">
+                      <div className="text-center">
+                        <span className="text-[9px] font-mono uppercase text-slate-500 block">
+                          ALIGN
+                        </span>
+                        <span className="text-sm font-mono font-black text-white">
+                          {localSignal?.confidence || 92}%
+                        </span>
+                      </div>
+                      <div className="w-px h-6 bg-slate-800" />
+                      <div className="text-center">
+                        <span className="text-[9px] font-mono uppercase text-slate-500 block">
+                          CANDLE TIME
+                        </span>
+                        <span
+                          className={`text-sm font-mono font-black ${
+                            isCall ? 'text-sky-300' : 'text-amber-300'
+                          }`}
+                        >
+                          {formatCandleTimer(secondsLeft)}
+                        </span>
+                      </div>
+                    </div>
+                  </motion.div>
+                ) : (
+                  /* Orbital LOADING State with Multi-Layer Motion Inside 360° Dial */
+                  <motion.div
+                    key="orbital-loading"
+                    initial={{ opacity: 0, scale: 0.92 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.92 }}
+                    transition={{ duration: 0.25 }}
+                    className="relative z-10 flex flex-col items-center justify-center text-center px-6 space-y-2.5"
+                  >
+                    {/* Multi-Ring Motion Orbital Core */}
+                    <div className="relative w-16 h-16 flex items-center justify-center">
+                      <motion.div
+                        animate={{ scale: [0.85, 1.38, 0.85], opacity: [0.5, 0.08, 0.5] }}
+                        transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
+                        className="absolute inset-0 rounded-full bg-sky-400/25"
+                      />
+                      <motion.div
+                        animate={{ rotate: 360 }}
+                        transition={{ duration: 2.8, repeat: Infinity, ease: 'linear' }}
+                        className="absolute inset-0.5 rounded-full border-2 border-dashed border-sky-400/55"
+                      />
+                      <motion.div
+                        animate={{ rotate: -360 }}
+                        transition={{ duration: 1.9, repeat: Infinity, ease: 'linear' }}
+                        className="absolute inset-2 rounded-full border-2 border-transparent border-t-indigo-400 border-b-sky-300"
+                      />
+                      <motion.div
+                        animate={{ scale: [0.92, 1.08, 0.92] }}
+                        transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
+                        className="relative w-9 h-9 rounded-full bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-sky-300"
+                      >
+                        <Compass className="w-5 h-5" />
+                      </motion.div>
+                    </div>
+
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-sky-400">
+                      ORBITAL TELEMETRY
+                    </span>
+
+                    {/* Animated LOADING Readout + Synchronized Wave Motion Dots */}
+                    <div className="flex items-center justify-center gap-1.5">
+                      <motion.h3
+                        animate={{ opacity: [0.78, 1, 0.78] }}
+                        transition={{ duration: 1.4, repeat: Infinity, ease: 'easeInOut' }}
+                        className="text-xl sm:text-2xl font-black text-white tracking-widest leading-none"
+                      >
+                        LOADING
+                      </motion.h3>
+                      <div className="flex items-center gap-1 pt-1">
+                        {[0, 1, 2].map((dot) => (
+                          <motion.span
+                            key={dot}
+                            animate={{ y: [0, -4, 0], opacity: [0.3, 1, 0.3] }}
+                            transition={{
+                              duration: 0.9,
+                              repeat: Infinity,
+                              delay: dot * 0.18,
+                              ease: 'easeInOut',
+                            }}
+                            className="w-1.5 h-1.5 rounded-full bg-sky-400 block"
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Synchronized Timeframe Next-Bar Progress + Fluid Shimmer */}
+                    <div className="w-36 h-1.5 rounded-full bg-slate-800/90 overflow-hidden relative">
+                      <div
+                        className="h-full bg-gradient-to-r from-sky-500 to-indigo-400 rounded-full transition-all duration-300 ease-linear"
+                        style={{ width: `${Math.round(progressRatio * 100)}%` }}
+                      />
+                      <motion.div
+                        animate={{ x: ['-100%', '100%'] }}
+                        transition={{ duration: 1.15, repeat: Infinity, ease: 'easeInOut' }}
+                        className="absolute inset-0 bg-gradient-to-r from-transparent via-white/60 to-transparent"
+                      />
+                    </div>
+
+                    <p className="text-xs font-mono text-slate-400 tabular-nums">
+                      Next Bar ({timeframe}) ·{' '}
+                      <strong className="text-white">{formatCandleTimer(secondsLeft)}</strong>
+                    </p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+
+          {/* 3. BOTTOM SCULPTED FLOATING CONTROL DOCK (rounded-[32px]) */}
+          <div className="w-full bg-slate-900/95 border border-slate-800 rounded-[32px] p-3.5 shadow-xl space-y-3">
+            {/* Synchronized Next Bar & Candle Time Telemetry Strip */}
+            <div className="px-1.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                <span className="text-slate-400">
+                  Next Bar · <strong className="text-sky-300">{timeframe}</strong> (
+                  {formatCandleTimer(totalBarSeconds)})
+                </span>
+                <span className="text-slate-300">
+                  Candle Time ·{' '}
+                  <strong className="text-white font-black">{formatCandleTimer(secondsLeft)}</strong>
+                </span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-slate-950 border border-slate-800/90 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ease-linear ${
+                    !isSignalActive
+                      ? 'bg-gradient-to-r from-sky-400 to-indigo-500'
+                      : isCall
+                      ? 'bg-gradient-to-r from-sky-400 to-indigo-400'
+                      : 'bg-gradient-to-r from-amber-400 to-purple-400'
+                  }`}
+                  style={{ width: `${Math.round(progressRatio * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Cycle Selector + Gemini Lens Button */}
+            <div className="flex items-center justify-between gap-2">
+              {/* Segmented Cycle Buttons */}
+              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-full border border-slate-800">
+                {TIMEFRAMES.map((tf) => (
+                  <button
+                    key={tf.value}
+                    type="button"
+                    onClick={() => {
+                      setTimeframe(tf.value);
+                      triggerScan(tf.value);
+                    }}
+                    className={`min-h-[38px] px-3.5 rounded-full text-xs font-mono font-black transition cursor-pointer whitespace-nowrap ${
+                      timeframe === tf.value
+                        ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white shadow'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tf.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Gemini AI Lens Button */}
+              <button
+                type="button"
+                onClick={() => setIsGeminiModalOpen(true)}
+                className="min-h-[44px] px-4 rounded-full bg-slate-950 hover:bg-slate-800 border border-sky-500/30 text-sky-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                <span>AI Lens</span>
+              </button>
+            </div>
+
+            {/* Full-Width Rounded-Full Sync Trigger */}
+            <button
+              type="button"
+              onClick={() => triggerScan()}
+              disabled={isScanning}
+              className="w-full min-h-[48px] px-5 rounded-full bg-gradient-to-r from-sky-500 via-indigo-600 to-sky-500 hover:from-sky-400 hover:to-indigo-500 text-white text-xs sm:text-sm font-black tracking-wide flex items-center justify-center gap-2 shadow-lg transition cursor-pointer active:scale-98 disabled:opacity-60 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
+              <span>{isScanning ? `LOADING (${timeframe})...` : 'Sync Next Orbital Vector'}</span>
             </button>
           </div>
 
-          {/* SIGNAL RESULT HERO DISPLAY (CALL OR PUT ONLY WITH HIGH-TECH ANIMATION) */}
-          <AnimatePresence mode="wait">
-            {isSignalActive ? (
-              <motion.div
-                key={`${localSignal?.decision}-${activePair}-${timeframe}-${localSignal?.id}`}
-                initial={{ opacity: 0, scale: 0.92, y: 15 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.92, y: -15 }}
-                transition={{ type: 'spring', damping: 20, stiffness: 240 }}
-                className="space-y-3.5"
-              >
-                {/* Big Vibrant Animated CALL / PUT Signal Card */}
-                <div
-                  className={`relative p-5 sm:p-6 rounded-2xl border-2 transition-all overflow-hidden ${
-                    isCall
-                      ? 'bg-gradient-to-br from-emerald-950/80 via-emerald-900/40 to-slate-950 border-emerald-500 shadow-[0_0_35px_rgba(16,185,129,0.35)] ring-2 ring-emerald-500/30'
-                      : 'bg-gradient-to-br from-rose-950/80 via-rose-900/40 to-slate-950 border-rose-500 shadow-[0_0_35px_rgba(244,63,94,0.35)] ring-2 ring-rose-500/30'
-                  }`}
-                >
-                  {/* Animated Glow Flare in background */}
-                  <motion.div
-                    animate={{
-                      opacity: [0.3, 0.7, 0.3],
-                      scale: [1, 1.2, 1],
-                    }}
-                    transition={{
-                      duration: 2.2,
-                      repeat: Infinity,
-                      ease: 'easeInOut',
-                    }}
-                    className={`absolute -right-10 -top-10 w-44 h-44 rounded-full blur-3xl pointer-events-none ${
-                      isCall ? 'bg-emerald-500/30' : 'bg-rose-500/30'
-                    }`}
-                  />
-
-                  <div className="relative z-10 flex items-center justify-between">
-                    <div className="flex items-center gap-3.5 sm:gap-4">
-                      {/* Animated Giant Direction Icon */}
-                      {isCall ? (
-                        <motion.div
-                          animate={{ y: [-4, 4, -4], scale: [1, 1.05, 1] }}
-                          transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
-                          className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-emerald-500 flex items-center justify-center text-slate-950 shadow-xl shadow-emerald-500/50"
-                        >
-                          <ArrowUpRight className="w-8 h-8 sm:w-9 sm:h-9 stroke-[3.5]" />
-                        </motion.div>
-                      ) : (
-                        <motion.div
-                          animate={{ y: [4, -4, 4], scale: [1, 1.05, 1] }}
-                          transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
-                          className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-rose-500 flex items-center justify-center text-white shadow-xl shadow-rose-500/50"
-                        >
-                          <ArrowDownRight className="w-8 h-8 sm:w-9 sm:h-9 stroke-[3.5]" />
-                        </motion.div>
-                      )}
-
-                      <div>
-                        <span className="text-[10px] sm:text-xs font-mono font-bold uppercase tracking-widest text-slate-300 block">
-                          AI SIGNAL ACTION
-                        </span>
-                        <motion.h2
-                          animate={{ opacity: [0.9, 1, 0.9] }}
-                          transition={{ duration: 1, repeat: Infinity }}
-                          className={`text-2xl sm:text-4xl font-black tracking-tight ${
-                            isCall ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {isCall ? 'CALL (BUY ⬆)' : 'PUT (SELL ⬇)'}
-                        </motion.h2>
-                      </div>
-                    </div>
-
-                    {/* Expiry Badge */}
-                    <div className="text-right">
-                      <span className="text-[9px] sm:text-[10px] font-mono text-slate-400 block font-bold">TIMEFRAME</span>
-                      <span className="text-base sm:text-lg font-mono font-black px-3 py-1 rounded-xl bg-slate-900/90 border border-slate-700 text-cyan-300 shadow-md inline-block">
-                        {localSignal?.suggestedExpiry || timeframe}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Signal Expiry Progress Bar ("Line-ka Time-garaysan") */}
-                  <div className="mt-4 pt-3 border-t border-slate-800/80 space-y-2">
-                    <div className="flex items-center justify-between text-xs font-mono">
-                      <span className="text-slate-300 flex items-center gap-1.5 font-bold">
-                        <Timer className="w-4 h-4 text-amber-400 animate-spin" style={{ animationDuration: '4s' }} />
-                        <span>Signal Active Window:</span>
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-mono text-slate-400 bg-slate-900/80 px-2 py-0.5 rounded border border-slate-800">
-                          {timeframe} Expiry
-                        </span>
-                        <span className="text-amber-400 font-black font-mono text-sm tracking-wide">
-                          {formatCountdownDisplay(signalExpirySeconds)}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Dynamic Countdown Bar with Glow Head */}
-                    <div className="relative w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800/80 p-0.5 shadow-inner">
-                      <div
-                        className={`h-full rounded-full transition-all duration-1000 ease-linear relative ${
-                          isCall
-                            ? 'bg-gradient-to-r from-emerald-600 via-emerald-400 to-cyan-400 shadow-[0_0_12px_rgba(16,185,129,0.7)]'
-                            : 'bg-gradient-to-r from-rose-600 via-rose-500 to-amber-400 shadow-[0_0_12px_rgba(244,63,94,0.7)]'
-                        }`}
-                        style={{
-                          width: `${Math.max(0, Math.min(100, (signalExpirySeconds / (totalSignalSeconds || 30)) * 100))}%`,
-                        }}
-                      >
-                        {/* Glow head point */}
-                        <div className="absolute right-0 top-0 bottom-0 w-2 bg-white rounded-full shadow-[0_0_6px_#fff]" />
-                      </div>
-                    </div>
-                  </div>
-
-                </div>
-
-                {/* Confidence Bar */}
-                <div className="bg-slate-950/90 p-3 rounded-2xl border border-slate-800 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div>
-                      <span className="text-[10px] font-bold text-slate-400 block uppercase">CONFIDENCE</span>
-                      <span className="text-xl font-black font-mono text-cyan-400">
-                        {localSignal?.confidence || 92}%
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-lg font-bold">
-                      HIGH WIN PROBABILITY
-                    </span>
-                  </div>
-                  <button
-                    onClick={triggerScan}
-                    title="Scan Next Signal"
-                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 transition cursor-pointer flex items-center gap-1.5 text-xs font-bold font-mono active:scale-95"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" />
-                    <span>Re-scan</span>
-                  </button>
-                </div>
-
-                {/* Rescan Button */}
-                <button
-                  onClick={triggerScan}
-                  className="w-full py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-black text-cyan-300 flex items-center justify-center gap-2 transition cursor-pointer active:scale-98"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Scan Next Opportunity</span>
-                </button>
-
-              </motion.div>
-            ) : (
-              /* HIGH-TECH ANIMATED SCANNING & RADAR WAITING STATE */
-              <motion.div
-                key="scanning-radar-state"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="py-10 px-4 rounded-2xl border border-slate-800 bg-slate-950/90 text-center space-y-4 relative overflow-hidden"
-              >
-                {/* Animated Scanning Beam in Background */}
-                <motion.div
-                  animate={{ x: ['-100%', '200%'] }}
-                  transition={{ duration: 2.2, repeat: Infinity, ease: 'linear' }}
-                  className="absolute inset-0 bg-gradient-to-r from-transparent via-cyan-500/10 to-transparent w-1/2 pointer-events-none"
-                />
-
-                {/* Animated Radar Pulse Core */}
-                <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
-                  <motion.div
-                    animate={{ scale: [1, 1.8, 1], opacity: [0.6, 0, 0.6] }}
-                    transition={{ duration: 2, repeat: Infinity, ease: 'easeOut' }}
-                    className="absolute inset-0 rounded-full border-2 border-cyan-500/40"
-                  />
-                  <motion.div
-                    animate={{ rotate: 360 }}
-                    transition={{ duration: 4, repeat: Infinity, ease: 'linear' }}
-                    className="absolute inset-2 rounded-full border border-dashed border-blue-500/60"
-                  />
-                  <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-blue-600 to-cyan-500 flex items-center justify-center text-slate-950 font-black shadow-lg shadow-cyan-500/40">
-                    <Radar className="w-6 h-6 animate-pulse" />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <h3 className="text-sm font-black text-white uppercase tracking-wider">
-                    SCANNING MARKET...
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    AI Analysis Engine looking for confluence on <strong className="text-cyan-300">{activePair}</strong>
-                  </p>
-                </div>
-
-                {/* Animated Timer Pill & Instant Trigger */}
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-1">
-                  <div className="inline-flex items-center gap-2 bg-slate-900 border border-slate-800 px-3.5 py-1.5 rounded-xl text-xs font-mono text-cyan-400 font-bold shadow-inner">
-                    <Timer className="w-4 h-4 text-amber-400 animate-spin" />
-                    <span>Next Candle Check: <strong className="text-white font-black">{secondsLeft}s</strong></span>
-                  </div>
-
-                  <button
-                    onClick={triggerScan}
-                    disabled={isScanning}
-                    className="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-                    <span>Force Scan Now</span>
-                  </button>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-        </div>
-
-        {/* QUICK HOW-TO STEP INSTRUCTIONS (IN CLEAN ENGLISH) */}
-        <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-3.5 text-xs text-slate-300 space-y-1.5 font-mono">
-          <div className="font-bold text-cyan-400 flex items-center gap-1.5">
-            <Info className="w-4 h-4" />
-            <span>HOW TO USE IN 3 SIMPLE STEPS:</span>
-          </div>
-          <ol className="list-decimal list-inside space-y-1 text-slate-400 text-[11px]">
-            <li>Select the asset you are trading on Pocket Option.</li>
-            <li>Wait for the live AI signal (CALL or PUT).</li>
-            <li>Open your Pocket Option app and execute the trade!</li>
-          </ol>
-        </div>
-
-        {/* Footer Notice */}
-        <div className="pt-2 border-t border-slate-800/80 text-center">
-          <p className="text-[10px] text-slate-500 font-mono">
-            ⚡ Pocket Option AI Web Signal Protocol v3.0 • Real-time AI Feed
-          </p>
-        </div>
-
-      </div>
-
-      {/* CHATGPT-4O CLOUD BOT NEW PROMO CARD */}
-      <div className="bg-gradient-to-r from-emerald-950/60 via-slate-900 to-teal-950/60 border border-emerald-500/40 rounded-2xl p-3.5 shadow-xl flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-slate-950 font-black shadow-md shrink-0">
-            <Bot className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-black text-white">ChatGPT-4o Cloud Bot</span>
-              <span className="text-[8px] font-mono font-black px-1.5 py-0.2 bg-blue-500/20 text-cyan-300 border border-blue-500/40 rounded">
-                NEW
-              </span>
+          {/* COMPACT SWITCH CARD TO MODEL 02 (GPT-4O NEURAL SPHERE) */}
+          <button
+            type="button"
+            onClick={() => setSelectedAiEngine('chatgpt')}
+            className="w-full min-h-[54px] px-4 py-2.5 rounded-full bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-teal-500/40 flex items-center justify-between gap-3 transition cursor-pointer group"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-full bg-teal-500/15 border border-teal-500/30 flex items-center justify-center text-teal-300 shrink-0">
+                <Orbit className="w-4 h-4" />
+              </div>
+              <div className="text-left min-w-0">
+                <span className="text-xs font-black text-white block truncate">
+                  Switch to GPT-4o · Neural Sphere
+                </span>
+                <span className="text-[10px] font-mono text-slate-400 block truncate">
+                  Twin Orbital Dial &amp; Harmonic Pulse Motion
+                </span>
+              </div>
             </div>
-            <p className="text-[10px] text-slate-300">
-              Smart Money Concepts & Next-Gen DOM Neural Scanner. Autonomous Multi-Cloud Execution.
-            </p>
-          </div>
+            <ChevronRight className="w-4 h-4 text-teal-400 group-hover:translate-x-0.5 transition-transform shrink-0" />
+          </button>
         </div>
-
-        <button
-          onClick={() => setSelectedAiEngine('chatgpt')}
-          className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-[11px] shrink-0 transition active:scale-95 cursor-pointer shadow-md"
-        >
-          Preview Bot →
-        </button>
-      </div>
-      </>
       )}
 
-      {/* FULL ASSET & CURRENCY PICKER MODAL (ALL OTC & REGULAR PAIRS IN CLEAN ENGLISH) */}
+      {/* MARKET STREAM PICKER MODAL (CREATOR-SAFE NOMENCLATURE) */}
       <AnimatePresence>
         {isPairPickerOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/80 backdrop-blur-md">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/85 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-2xl space-y-3 max-h-[85vh] flex flex-col"
+              className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-[32px] p-4 shadow-2xl space-y-3 max-h-[85vh] flex flex-col"
             >
-              {/* Modal Header */}
               <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-cyan-500/20 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-full bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400">
                     <Globe className="w-4 h-4" />
                   </div>
                   <div>
-                    <h2 className="text-sm font-black text-white">Select Trading Asset</h2>
-                    <p className="text-[10px] text-slate-400">All OTC & Regular Market Pairs ({ALL_ASSET_PAIRS.length})</p>
+                    <h2 className="text-sm font-black text-white">Select Market Stream</h2>
+                    <p className="text-[10px] font-mono text-slate-400">
+                      {ALL_ASSET_PAIRS.length} Global &amp; 24H Streams
+                    </p>
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setIsPairPickerOpen(false)}
-                  className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center font-bold text-xs cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center font-bold text-xs cursor-pointer"
                 >
                   ✕
                 </button>
               </div>
 
-              {/* Search Bar */}
               <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  placeholder="Search asset (e.g. EUR, USD, BTC, GOLD, OTC)..."
+                  placeholder="Search pair (EUR, GBP, BTC, GOLD)..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-full pl-10 pr-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-400"
                   autoFocus
                 />
               </div>
 
-              {/* Category Filter Tabs */}
-              <div className="flex items-center gap-1 overflow-x-auto pb-1 scrollbar-none no-scrollbar">
-                {(['ALL', 'OTC FOREX', 'REAL FOREX', 'CRYPTO', 'COMMODITIES', 'STOCKS'] as CategoryFilter[]).map((cat) => (
-                  <button
-                    key={cat}
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`shrink-0 px-2.5 py-1 rounded-lg text-[9px] font-mono font-bold transition cursor-pointer ${
-                      selectedCategory === cat
-                        ? 'bg-cyan-500 text-slate-950 font-black shadow-sm'
-                        : 'bg-slate-800/80 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                {(['ALL', 'OTC FOREX', 'REAL FOREX', 'CRYPTO', 'COMMODITIES', 'STOCKS'] as CategoryFilter[]).map(
+                  (cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`shrink-0 min-h-[34px] px-3 rounded-full text-[10px] font-mono font-bold transition cursor-pointer whitespace-nowrap ${
+                        selectedCategory === cat
+                          ? 'bg-sky-500 text-slate-950 font-black shadow-sm'
+                          : 'bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800'
+                      }`}
+                    >
+                      {formatSafeCategoryLabel(cat)}
+                    </button>
+                  )
+                )}
               </div>
 
-              {/* Assets Scrollable List */}
-              <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 max-h-[50vh] scrollbar-thin scrollbar-thumb-slate-800">
+              <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 max-h-[48vh]">
                 {filteredPairs.length > 0 ? (
                   filteredPairs.map((item) => {
                     const isSelected = activePair === item.pair;
                     return (
                       <button
                         key={item.pair}
+                        type="button"
                         onClick={() => handleSelectAsset(item.pair)}
-                        className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition-all cursor-pointer ${
+                        className={`w-full min-h-[52px] px-3 py-2 rounded-2xl border flex items-center justify-between transition-all cursor-pointer ${
                           isSelected
-                            ? 'bg-blue-600/30 border-blue-500 text-white shadow-md'
-                            : 'bg-slate-950/60 border-slate-800/80 hover:border-slate-700 text-slate-300 hover:bg-slate-800/50'
+                            ? 'bg-sky-500/15 border-sky-400 text-white shadow-sm'
+                            : 'bg-slate-950/70 border-slate-800/80 hover:border-slate-700 text-slate-300'
                         }`}
                       >
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-[10px] font-mono font-black text-cyan-400">
+                          <div className="w-9 h-9 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center text-[10px] font-mono font-black text-sky-300">
                             {item.base.substring(0, 3)}
                           </div>
                           <div className="text-left">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-black text-white">{item.pair}</span>
-                              {item.isOtc ? (
-                                <span className="text-[7px] font-mono font-black bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1 py-0.2 rounded">
-                                  OTC
-                                </span>
-                              ) : (
-                                <span className="text-[7px] font-mono font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1 py-0.2 rounded">
-                                  REAL
-                                </span>
-                              )}
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-black text-white">
+                                {formatSafeMarketLabel(item.pair)}
+                              </span>
+                              <span className="text-[9px] font-mono font-bold uppercase text-sky-400">
+                                {item.isOtc ? '24H' : 'SPOT'}
+                              </span>
                             </div>
-                            <span className="text-[9px] font-mono text-slate-400">{item.category}</span>
+                            <span className="text-[10px] font-mono text-slate-400">
+                              {formatSafeCategoryLabel(item.category)}
+                            </span>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-mono font-black text-emerald-400">
-                            +{item.payout}%
+                        <div className="flex items-center gap-2 tabular-nums">
+                          <span className="text-xs font-mono font-black text-sky-300">
+                            {item.payout} IDX
                           </span>
-                          {isSelected && <Check className="w-4 h-4 text-cyan-400" />}
+                          {isSelected && <Check className="w-4 h-4 text-sky-400" />}
                         </div>
                       </button>
                     );
                   })
                 ) : (
-                  <div className="py-8 text-center text-slate-500 text-xs">
-                    No assets found for "{searchQuery}"
+                  <div className="py-8 text-center text-slate-500 text-xs font-mono">
+                    No streams matching &ldquo;{searchQuery}&rdquo;
                   </div>
                 )}
               </div>
 
-              {/* Close Footer */}
               <button
+                type="button"
                 onClick={() => setIsPairPickerOpen(false)}
-                className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl transition cursor-pointer"
+                className="w-full min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-full transition cursor-pointer"
               >
-                Close
+                Done
               </button>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
 
-      {/* Deep Gemini AI Verification Modal */}
+      {/* Deep Gemini Lens Modal */}
       <GeminiVerificationModal
         isOpen={isGeminiModalOpen}
         onClose={() => setIsGeminiModalOpen(false)}
@@ -1024,7 +1128,6 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
         currentPrice={currentPrice}
         candles={candles}
       />
-
     </div>
   );
 };

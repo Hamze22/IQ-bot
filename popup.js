@@ -1052,42 +1052,107 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // 6. Candle Timer and 3-Candle Confirmation States
-  function runTimerLoop() {
-    setInterval(() => {
-      const secondsInMinute = new Date().getSeconds();
-      const remSec = 60 - (secondsInMinute % 60);
-      const displaySec = remSec === 60 ? 60 : remSec;
+  // 6. Dynamic Timeframe Candle Timer & Next Bar Synchronization (30s, 1m, 5m)
+  function getSelectedTimeframe() {
+    const val = (settingExpiryTime && settingExpiryTime.value) ? settingExpiryTime.value.trim().toLowerCase() : '1m';
+    if (val === '30s' || val === 's30') return '30s';
+    if (val === '5m' || val === 'm5') return '5m';
+    if (val === '2m' || val === 'm2') return '2m';
+    if (val === '3m' || val === 'm3') return '3m';
+    return '1m';
+  }
 
-      if (displaySec === 60) {
+  function getTimeframeDurationSec(tf) {
+    if (tf === '30s') return 30;
+    if (tf === '2m') return 120;
+    if (tf === '3m') return 180;
+    if (tf === '5m') return 300;
+    return 60;
+  }
+
+  function formatTimerMMSS(sec) {
+    const safe = Math.max(0, Math.floor(sec));
+    const mins = Math.floor(safe / 60);
+    const secs = safe % 60;
+    return (mins < 10 ? '0' + mins : String(mins)) + ':' + (secs < 10 ? '0' + secs : String(secs));
+  }
+
+  function computeRealtimeRemainingSec(tf) {
+    const totalSec = getTimeframeDurationSec(tf);
+    const epochSec = Math.floor(Date.now() / 1000);
+    const rem = totalSec - (epochSec % totalSec);
+    return rem <= 0 ? totalSec : rem;
+  }
+
+  function syncQuickTimeframeButtonsUI(tf) {
+    const quickBtns = document.querySelectorAll('[data-quick-tf]');
+    quickBtns.forEach((btn) => {
+      const btnTf = btn.getAttribute('data-quick-tf');
+      if (btnTf === tf) {
+        btn.className = 'px-1 py-0.2 rounded text-[8px] font-mono font-black bg-cyan-500 text-slate-950 cursor-pointer';
+      } else {
+        btn.className = 'px-1 py-0.2 rounded text-[8px] font-mono font-black text-slate-400 hover:text-slate-200 cursor-pointer';
+      }
+    });
+    const scalpBadge = document.getElementById('aiScalpTfBadge');
+    const titleLabel = document.getElementById('candleTimerTitleLabel');
+    const scanTfBadge = document.getElementById('scanningTfBadge');
+    const suggestedExp = document.getElementById('suggestedExpiryBadge');
+    const sigTabExp = document.getElementById('signalsTabExpiryText');
+    if (scalpBadge) scalpBadge.textContent = tf + ' Scalp';
+    if (titleLabel) titleLabel.textContent = '⏱️ ' + tf + ' CANDLE';
+    if (scanTfBadge) scanTfBadge.textContent = tf + ' OTC';
+    if (suggestedExp) suggestedExp.textContent = tf.toUpperCase();
+    if (sigTabExp) sigTabExp.textContent = 'Expiry: ' + tf;
+  }
+
+  let lastCandleBucket = null;
+
+  function runTimerLoop() {
+    const tick = () => {
+      const tf = getSelectedTimeframe();
+      const totalSec = getTimeframeDurationSec(tf);
+      const epochSec = Math.floor(Date.now() / 1000);
+      const curBucket = Math.floor(epochSec / totalSec);
+      const displaySec = computeRealtimeRemainingSec(tf);
+
+      if (lastCandleBucket !== null && curBucket !== lastCandleBucket) {
         if (currentLiveTrade) {
-          // Trade completed and recorded P/L at candle close!
           currentLiveTrade = null;
-          postTradeCooldownCandles = 3; // Enter post-trade rest scan
+          postTradeCooldownCandles = 3;
         } else if (postTradeCooldownCandles > 0) {
           postTradeCooldownCandles--;
         }
-      }
-
-      updateTimerUI(displaySec);
-      update3CandleScanningState(displaySec);
-
-      if (displaySec === 60 || displaySec === 1) {
         if (currentActiveUser && (currentActiveUser.status === 'ACTIVE' || currentActiveUser.role === 'ADMIN') && botRunningState === 'RUNNING') {
           triggerMarketScan();
         }
       }
-    }, 1000);
+      lastCandleBucket = curBucket;
+
+      syncQuickTimeframeButtonsUI(tf);
+      updateTimerUI(displaySec, totalSec, tf);
+      update3CandleScanningState(displaySec, totalSec, tf);
+    };
+    tick();
+    setInterval(tick, 1000);
   }
 
-  function updateTimerUI(displaySec) {
+  function updateTimerUI(displaySec, totalSec, tf) {
+    const activeTf = tf || getSelectedTimeframe();
+    const maxSec = totalSec || getTimeframeDurationSec(activeTf);
     const badge = document.getElementById('candleTimerBadge');
     const bar = document.getElementById('candleTimerProgressBar');
-    if (badge) badge.textContent = '00:' + (displaySec < 10 ? '0' + displaySec : displaySec);
-    if (bar) bar.style.width = Math.min(100, Math.max(0, (displaySec / 60) * 100)) + '%';
+    const nextBarLabel = document.getElementById('nextBarLabelText');
+    const nextBarRatio = document.getElementById('nextBarRatioText');
+    const formattedRem = formatTimerMMSS(displaySec);
+    const formattedMax = formatTimerMMSS(maxSec);
+    if (badge) badge.textContent = formattedRem;
+    if (nextBarLabel) nextBarLabel.textContent = 'Next Bar (' + activeTf + ')';
+    if (nextBarRatio) nextBarRatio.textContent = formattedRem + ' / ' + formattedMax;
+    if (bar) bar.style.width = Math.min(100, Math.max(0, (displaySec / maxSec) * 100)) + '%';
   }
 
-  function update3CandleScanningState(displaySec) {
+  function update3CandleScanningState(displaySec, totalSec, tf) {
     const statWinRateEl = document.getElementById('statWinRateText');
 
     // ⚡ 1. TRADE IN PROGRESS: Show live trade, win rate, and confidence
@@ -1163,11 +1228,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       candleStepPill.className = 'text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30';
     }
 
-    if (displaySec > 40) {
+    const maxSec = totalSec || getTimeframeDurationSec(tf || getSelectedTimeframe());
+    if (displaySec > maxSec * 0.66) {
       if (scanningMessageText) {
         scanningMessageText.innerHTML = '<span class="text-amber-300">🔍 SCANNING 10/2 CANDLES: Detecting SMC liquidity sweeps</span>';
       }
-    } else if (displaySec > 20) {
+    } else if (displaySec > maxSec * 0.33) {
       if (scanningMessageText) {
         scanningMessageText.innerHTML = '<span class="text-blue-300">🔍 SCANNING 10/2 CANDLES: RSI & MACD Momentum</span>';
       }
@@ -1187,12 +1253,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     isScanningMarket = true;
-    if (scanNowBtn) scanNowBtn.textContent = 'SCANNING...';
-    if (signalsTabScanBtn) signalsTabScanBtn.textContent = 'SCANNING...';
+    if (scanNowBtn) scanNowBtn.textContent = 'LOADING...';
+    if (signalsTabScanBtn) signalsTabScanBtn.textContent = 'LOADING...';
 
     setTimeout(() => {
       isScanningMarket = false;
-      if (scanNowBtn) scanNowBtn.textContent = '⚡ SCAN NOW';
+      if (scanNowBtn) scanNowBtn.textContent = '⚡ SCAN';
       if (signalsTabScanBtn) signalsTabScanBtn.textContent = '⚡ SCAN NOW';
     }, 1200);
 
@@ -1439,10 +1505,24 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // SETTINGS MANAGEMENT
+  function broadcastTimeframeToActiveTab(tf) {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.tabs) {
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          const _e = chrome.runtime && chrome.runtime.lastError;
+          if (tabs && tabs[0] && tabs[0].id && isInjectableTabUrl(tabs[0].url)) {
+            safeSendTabMessage(tabs[0].id, { type: 'PO_TIMEFRAME_UPDATE', expiryTime: tf });
+          }
+        });
+      }
+    } catch (e) {}
+  }
+
   function saveSettings() {
+    const tf = getSelectedTimeframe();
     const s = {
       tradeAmount: +(settingTradeAmount?.value || 25),
-      expiryTime: settingExpiryTime?.value || '1m',
+      expiryTime: tf,
       minConfidence: +(settingMinConfidence?.value || 80),
       autoTrade: settingAutoTrade ? settingAutoTrade.checked : true,
       martingale: settingMartingale ? settingMartingale.checked : true,
@@ -1451,6 +1531,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       chrome.storage.local.set({ botSettings: s });
     }
+    const maxSec = getTimeframeDurationSec(tf);
+    const remSec = computeRealtimeRemainingSec(tf);
+    lastCandleBucket = Math.floor(Math.floor(Date.now() / 1000) / maxSec);
+    syncQuickTimeframeButtonsUI(tf);
+    updateTimerUI(remSec, maxSec, tf);
+    broadcastTimeframeToActiveTab(tf);
   }
 
   function restoreSettingsUI(s) {
@@ -1461,7 +1547,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (settingAutoTrade && s.autoTrade !== undefined) settingAutoTrade.checked = s.autoTrade;
     if (settingMartingale && s.martingale !== undefined) settingMartingale.checked = s.martingale;
     if (settingSoundAlerts && s.soundAlerts !== undefined) settingSoundAlerts.checked = s.soundAlerts;
+    const tf = getSelectedTimeframe();
+    const maxSec = getTimeframeDurationSec(tf);
+    syncQuickTimeframeButtonsUI(tf);
+    updateTimerUI(computeRealtimeRemainingSec(tf), maxSec, tf);
   }
+
+  document.querySelectorAll('[data-quick-tf]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextTf = btn.getAttribute('data-quick-tf') || '1m';
+      if (settingExpiryTime) settingExpiryTime.value = nextTf;
+      saveSettings();
+      triggerMarketScan();
+    });
+  });
 
   [settingTradeAmount, settingExpiryTime, settingMinConfidence, settingAutoTrade, settingMartingale, settingSoundAlerts].forEach(el => {
     if (el) el.addEventListener('change', saveSettings);

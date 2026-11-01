@@ -4,7 +4,7 @@ import { Zap, AlertCircle, CheckCircle2, Timer, Clock, TrendingUp, TrendingDown,
 import { ConfidenceCircleGauge } from './ConfidenceCircleGauge';
 import { RsiGauge } from './RsiGauge';
 import { GeminiVerificationModal } from './GeminiVerificationModal';
-import { getRealtimeCandleSeconds, formatCandleTimer } from '../utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getCurrentCandleId } from '../utils/candleTimer';
 
 interface AiDecisionCardProps {
   signal: Signal | null;
@@ -26,16 +26,21 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
   const [timeLeft, setTimeLeft] = useState<number>(() => getRealtimeCandleSeconds(settings.expiryTime));
   const [isVerifyModalOpen, setIsVerifyModalOpen] = useState(false);
 
+  const tfLabel = settings.expiryTime.toUpperCase();
+
   useEffect(() => {
+    setTimeLeft(getRealtimeCandleSeconds(settings.expiryTime));
+    let lastBucket = getCurrentCandleId(settings.expiryTime);
     const updateTimer = () => {
       const sec = getRealtimeCandleSeconds(settings.expiryTime);
+      const curBucket = getCurrentCandleId(settings.expiryTime);
       setTimeLeft(sec);
-      if (sec === 60 || sec === 30 || sec === 300) {
+      if (curBucket !== lastBucket) {
+        lastBucket = curBucket;
         onRefreshAiSignal();
       }
     };
 
-    updateTimer();
     const interval = setInterval(updateTimer, 1000);
 
     return () => clearInterval(interval);
@@ -47,7 +52,7 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
         <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
           <Flame className="w-5 h-5 animate-pulse" />
         </div>
-        <div className="text-sm font-bold text-slate-200">Evaluating 1M Precision Reversal Confluences...</div>
+        <div className="text-sm font-bold text-slate-200">Loading {tfLabel} Next Bar Confluences ({formatCandleTimer(timeLeft)})...</div>
         <p className="text-xs text-slate-400 max-w-xs">
           Scanning Bollinger Bands (20,2), RSI 7 (30/70), EMA 5/10/21 alignment, Key S/R, Candle confirmation, and Volume 10 filters with Gemini AI validation.
         </p>
@@ -67,7 +72,7 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
   const isBtc = signal.pair.includes('BTC') || signal.pair.includes('ETH');
   const computedTarget = targetPrice || (decision === 'CALL' ? price + (isBtc ? 12 : isJpy ? 0.08 : 0.00035) : price - (isBtc ? 12 : isJpy ? 0.08 : 0.00035));
 
-  const maxDuration = signal.candleDurationSec || 60;
+  const maxDuration = getTimeframeSeconds(settings.expiryTime);
   const progressPercent = Math.min(100, Math.max(0, (timeLeft / maxDuration) * 100));
 
   // Determine setup badge color
@@ -83,7 +88,7 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
           </div>
           <div>
             <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              1M Precision Reversal System
+              {tfLabel} Precision Reversal System
               <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded border flex items-center gap-1 ${
                 calculatedSetup === 'STRONG SETUP'
                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
@@ -94,7 +99,7 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
                 {calculatedSetup === 'STRONG SETUP' ? '🟢 STRONG SETUP' : calculatedSetup === 'VALID SETUP' ? '🟡 VALID SETUP' : '⚪ NO TRADE'}
               </span>
             </h3>
-            <span className="text-[11px] text-slate-400">Multi-Confirmation 100-Point Scoring Engine | 1M Expiry</span>
+            <span className="text-[11px] text-slate-400">Multi-Confirmation 100-Point Scoring Engine · {tfLabel} Expiry</span>
           </div>
         </div>
 
@@ -151,14 +156,14 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
         </span>
       </div>
 
-      {/* ⏱️ LIVE 1-MINUTE CANDLE COUNTDOWN TIMER & PRICE TARGET BOX */}
+      {/* ⏱️ LIVE CANDLE TIME & NEXT BAR PROGRESS */}
       <div className="bg-slate-950 border border-cyan-500/30 rounded-xl p-3 space-y-2 shadow-inner">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-bold text-cyan-400">
             <Timer className="w-4 h-4 text-cyan-400 animate-spin" style={{ animationDuration: '3s' }} />
-            <span>1m CANDLE EXPIRY TIMER</span>
+            <span>{settings.expiryTime} CANDLE TIME & NEXT BAR</span>
           </div>
-          <div className="flex items-center gap-1.5 font-mono font-black text-sm text-cyan-300 bg-cyan-950/80 px-2.5 py-0.5 rounded-md border border-cyan-500/40">
+          <div className="flex items-center gap-1.5 font-mono font-black text-sm text-cyan-300 bg-cyan-950/80 px-2.5 py-0.5 rounded-md border border-cyan-500/40 tabular-nums">
             <Clock className="w-3.5 h-3.5" />
             <span>{formatCandleTimer(timeLeft)}</span>
           </div>
@@ -312,9 +317,9 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
           </div>
 
           <div className="text-right">
-            <span className="text-[10px] text-slate-400 block uppercase">1m Expiry</span>
-            <span className="text-sm font-mono font-bold text-slate-100 bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700 block mt-0.5">
-              {suggestedExpiry} ({timeLeft}s)
+            <span className="text-[10px] text-slate-400 block uppercase">{settings.expiryTime} Expiry</span>
+            <span className="text-sm font-mono font-bold text-slate-100 bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700 block mt-0.5 tabular-nums">
+              {settings.expiryTime} ({formatCandleTimer(timeLeft)})
             </span>
           </div>
         </div>
@@ -324,7 +329,7 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
           <div className="mt-3 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>
-              Trade filtered: Score ({confidence}/100) below required quality threshold ({settings.minConfidence}%). Waiting for 1M confluence setup.
+              Trade filtered: Score ({confidence}/100) below required quality threshold ({settings.minConfidence}%). Waiting for {tfLabel} confluence setup.
             </span>
           </div>
         )}
@@ -354,7 +359,7 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
       {/* Confluences Checklist */}
       <div className="space-y-2 pt-2 border-t border-slate-800">
         <span className="text-xs font-semibold text-slate-400 block uppercase tracking-wider">
-          Strategy Confluence Breakdown (1M Precision)
+          Strategy Confluence Breakdown ({tfLabel} Precision)
         </span>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
           {confluences.map((conf, idx) => (

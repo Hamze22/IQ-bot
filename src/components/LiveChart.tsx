@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
 import { Candle, ExpiryTime } from '../types';
 import { Activity, Layers, Clock } from 'lucide-react';
-import { getRealtimeCandleSeconds, formatCandleTimer } from '../utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds } from '../utils/candleTimer';
 
 function buildCornerArmPath(
   vx: number,
@@ -76,7 +76,10 @@ export const LiveChart: React.FC<LiveChartProps> = ({
 
   const isScannerVisible = Boolean(showScanningZone || (lShapeActive && !hideInternalLShape));
 
+  const totalBarSec = getTimeframeSeconds(timeframe);
+
   useEffect(() => {
+    setCandleSec(getRealtimeCandleSeconds(timeframe));
     const timer = setInterval(() => {
       setCandleSec(getRealtimeCandleSeconds(timeframe));
     }, 1000);
@@ -182,13 +185,19 @@ export const LiveChart: React.FC<LiveChartProps> = ({
             {currentPrice.toFixed(5)}
           </div>
 
-          {/* Real-time synchronized Candle Expiry Timer Badge */}
-          <div className="flex items-center gap-1.5 px-3 py-1 bg-cyan-950/80 border border-cyan-500/40 rounded-lg text-xs font-mono font-bold text-cyan-300 shadow-inner">
+          {/* Real-time synchronized Candle & Next Bar Timer Badge */}
+          <div className="flex items-center gap-2 px-3 py-1 bg-cyan-950/80 border border-cyan-500/40 rounded-lg text-xs font-mono font-bold text-cyan-300 shadow-inner">
             <Clock className="w-3.5 h-3.5 text-cyan-400 animate-spin" style={{ animationDuration: '4s' }} />
-            <span>Candle Timer: {formatCandleTimer(candleSec)}</span>
-            <span className="text-[9px] bg-emerald-500/20 text-emerald-400 px-1.5 py-0.2 rounded border border-emerald-500/30 font-sans font-bold ml-1">
-              ⚡ SIGNAL ACTIVE
-            </span>
+            <span className="tabular-nums">Candle ({timeframe}): {formatCandleTimer(candleSec)}</span>
+            <div className="hidden sm:flex items-center gap-1.5 pl-1.5 border-l border-cyan-500/30">
+              <span className="text-[10px] text-slate-300">Next Bar</span>
+              <div className="w-14 h-1.5 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+                <div
+                  className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-1000 ease-linear"
+                  style={{ width: `${Math.min(100, Math.max(0, (candleSec / totalBarSec) * 100))}%` }}
+                />
+              </div>
+            </div>
           </div>
         </div>
 
@@ -319,7 +328,7 @@ export const LiveChart: React.FC<LiveChartProps> = ({
                 fontWeight="bold"
                 fontFamily="sans-serif"
               >
-                1m Bullish Order Block (Demand Zone)
+                {timeframe} Bullish Order Block (Demand Zone)
               </text>
 
               {/* Supply Zone */}
@@ -342,7 +351,7 @@ export const LiveChart: React.FC<LiveChartProps> = ({
                 fontWeight="bold"
                 fontFamily="sans-serif"
               >
-                1m Bearish Supply Zone
+                {timeframe} Bearish Supply Zone
               </text>
             </>
           )}

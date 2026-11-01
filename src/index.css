@@ -17,7 +17,16 @@
 }
 
 .animate-radar {
-  animation: radar-sweep 2s linear infinite;
+  animation: radar-sweep 2.2s linear infinite;
+}
+
+@keyframes radar-sweep-reverse {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
+.animate-radar-reverse {
+  animation: radar-sweep-reverse 3.2s linear infinite;
 }
 
 .animate-dot-1 {
@@ -61,6 +70,79 @@
 
 .animate-scan-up-down {
   animation: scan-up-down 2.8s ease-in-out infinite;
+}
+
+/* ========================================================================= */
+/* STUDIO MOBILE MODELS: GEMINI ORBITAL POD & GPT-4O NEURAL SPHERE HALOS     */
+/* ========================================================================= */
+.orbital-pod-halo-up {
+  background: radial-gradient(circle at 50% 42%, rgba(56, 189, 248, 0.25) 0%, rgba(99, 102, 241, 0.13) 46%, rgba(2, 6, 23, 0) 74%);
+}
+
+.orbital-pod-halo-down {
+  background: radial-gradient(circle at 50% 58%, rgba(251, 191, 36, 0.23) 0%, rgba(192, 132, 252, 0.14) 46%, rgba(2, 6, 23, 0) 74%);
+}
+
+.orbital-pod-halo-scan {
+  background: radial-gradient(circle at 50% 50%, rgba(56, 189, 248, 0.2) 0%, rgba(129, 140, 248, 0.12) 48%, rgba(2, 6, 23, 0) 74%);
+}
+
+.neural-sphere-halo-up {
+  background: radial-gradient(circle at 50% 42%, rgba(45, 212, 191, 0.25) 0%, rgba(56, 189, 248, 0.14) 46%, rgba(2, 6, 23, 0) 74%);
+}
+
+.neural-sphere-halo-down {
+  background: radial-gradient(circle at 50% 58%, rgba(251, 191, 36, 0.23) 0%, rgba(168, 85, 247, 0.15) 46%, rgba(2, 6, 23, 0) 74%);
+}
+
+.neural-sphere-halo-scan {
+  background: radial-gradient(circle at 50% 50%, rgba(45, 212, 191, 0.2) 0%, rgba(99, 102, 241, 0.13) 48%, rgba(2, 6, 23, 0) 74%);
+}
+
+.octa-prism-shell {
+  clip-path: polygon(
+    20px 0,
+    calc(100% - 20px) 0,
+    100% 20px,
+    100% calc(100% - 20px),
+    calc(100% - 20px) 100%,
+    20px 100%,
+    0 calc(100% - 20px),
+    0 20px
+  );
+}
+
+.octa-prism-inner {
+  clip-path: polygon(
+    19px 0,
+    calc(100% - 19px) 0,
+    100% 19px,
+    100% calc(100% - 19px),
+    calc(100% - 19px) 100%,
+    19px 100%,
+    0 calc(100% - 19px),
+    0 19px
+  );
+}
+
+.octa-prism-key {
+  clip-path: polygon(
+    11px 0,
+    calc(100% - 11px) 0,
+    100% 11px,
+    100% calc(100% - 11px),
+    calc(100% - 11px) 100%,
+    11px 100%,
+    0 calc(100% - 11px),
+    0 11px
+  );
+}
+
+/* TikTok / Creator Clean-Frame Recording Mode: hides outer site chrome */
+body.creator-clean-frame > div > header,
+body.creator-clean-frame #mobile-bottom-nav,
+body.creator-clean-frame aside[aria-label="Theme switcher"] {
+  display: none !important;
 }
 
 @layer base {

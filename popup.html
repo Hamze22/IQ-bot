@@ -178,7 +178,7 @@
         <section class="bg-gradient-to-b from-slate-900 to-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-2 shadow-lg">
           <div class="flex items-center justify-between">
             <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">AI Signal Indicators</span>
-            <span class="text-[9px] font-mono text-cyan-400 font-bold bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30">1m Scalp</span>
+            <span id="aiScalpTfBadge" class="text-[9px] font-mono text-cyan-400 font-bold bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30">1m Scalp</span>
           </div>
 
           <!-- Circular Confidence Graph & RSI Indicator Row -->
@@ -208,18 +208,29 @@
             </div>
           </div>
 
-          <!-- ⏱️ 1-Minute Candle Timer & Target Price Badge -->
+          <!-- ⏱️ Dynamic Timeframe Candle Timer & Next Bar Progress -->
           <div class="bg-slate-950 border border-cyan-500/30 p-2 rounded-xl text-xs space-y-1 shadow-inner">
-            <div class="flex items-center justify-between font-bold text-[10px]">
-              <span class="text-cyan-400 flex items-center gap-1 font-extrabold">⏱️ 1m CANDLE TIMER</span>
+            <div class="flex items-center justify-between gap-1 font-bold text-[10px] flex-wrap">
+              <div class="flex items-center gap-1">
+                <span id="candleTimerTitleLabel" class="text-cyan-400 flex items-center gap-1 font-extrabold">⏱️ 1m CANDLE</span>
+                <div class="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded border border-slate-800">
+                  <button type="button" data-quick-tf="30s" class="px-1 py-0.2 rounded text-[8px] font-mono font-black text-slate-400 hover:text-slate-200 cursor-pointer">30s</button>
+                  <button type="button" data-quick-tf="1m" class="px-1 py-0.2 rounded text-[8px] font-mono font-black bg-cyan-500 text-slate-950 cursor-pointer">1m</button>
+                  <button type="button" data-quick-tf="5m" class="px-1 py-0.2 rounded text-[8px] font-mono font-black text-slate-400 hover:text-slate-200 cursor-pointer">5m</button>
+                </div>
+              </div>
               <div class="flex items-center gap-1">
                 <span id="candleTimerBadge" class="font-mono text-cyan-300 font-extrabold bg-cyan-950 px-1.5 py-0.5 rounded border border-cyan-500/40 text-[10px]">
-                  00:60
+                  01:00
                 </span>
                 <button id="scanNowBtn" class="bg-blue-600 hover:bg-blue-500 text-white font-extrabold text-[9px] px-2 py-0.5 rounded border border-blue-400/40 cursor-pointer transition active:scale-95 shadow">
-                  ⚡ SCAN NOW
+                  ⚡ SCAN
                 </button>
               </div>
+            </div>
+            <div class="flex items-center justify-between text-[8.5px] font-mono text-slate-400">
+              <span id="nextBarLabelText">Next Bar (1m)</span>
+              <span id="nextBarRatioText" class="text-cyan-300 font-bold">01:00 / 01:00</span>
             </div>
             <div class="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden border border-slate-800">
               <div id="candleTimerProgressBar" class="bg-gradient-to-r from-cyan-400 to-emerald-400 h-full transition-all duration-1000 ease-linear rounded-full" style="width: 100%"></div>
@@ -249,7 +260,7 @@
               <span id="scanningMessageText" class="text-amber-300 flex items-center gap-1">
                 🔍 SCANNING 10/2 CANDLES: SMC Price Action & Support
               </span>
-              <span class="text-[8px] text-slate-400 uppercase font-sans font-bold">1m OTC</span>
+              <span id="scanningTfBadge" class="text-[8px] text-slate-400 uppercase font-sans font-bold">1m OTC</span>
             </div>
           </div>
 
@@ -339,7 +350,7 @@
             <span id="signalsTabDecisionText" class="text-lg font-black text-emerald-400">
               ▲ CALL (BUY)
             </span>
-            <span class="text-[10px] text-slate-400 font-mono">Expiry: 1 MIN</span>
+            <span id="signalsTabExpiryText" class="text-[10px] text-slate-400 font-mono">Expiry: 1m</span>
           </div>
           <p id="signalsTabReasonText" class="text-[10px] text-slate-300 leading-snug">
             EMA 10 &gt; EMA 25 Golden Cross + MACD Expansion + Stochastic RSI Bullish Momentum Trigger
@@ -400,9 +411,10 @@
           </div>
 
           <div>
-            <label class="block text-slate-400 font-semibold mb-0.5">Expiry Time</label>
+            <label class="block text-slate-400 font-semibold mb-0.5">Expiry Time / Timeframe</label>
             <select id="settingExpiryTime" class="w-full bg-slate-950 border border-slate-800 text-slate-100 px-2 py-1 rounded font-mono outline-none focus:border-blue-500">
-              <option value="1m">1 Minute (Turbo Scalping)</option>
+              <option value="30s">30 Seconds (Turbo S30)</option>
+              <option value="1m" selected>1 Minute (Turbo Scalping)</option>
               <option value="2m">2 Minutes (Standard)</option>
               <option value="5m">5 Minutes (Trend Ride)</option>
             </select>

@@ -17,8 +17,6 @@ import {
   Sliders,
   DollarSign,
   ChevronDown,
-  Volume2,
-  VolumeX,
   Radio,
   Cpu,
   Target,
@@ -32,6 +30,9 @@ import {
   Sparkle,
 } from 'lucide-react';
 
+import { ExpiryTime } from '../types';
+import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getCurrentCandleId } from '../utils/candleTimer';
+
 interface ChatGptExtensionPopupProps {
   onOpenWaitlist?: () => void;
 }
@@ -40,11 +41,11 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
   const [isRunning, setIsRunning] = useState(true);
   const [executionMode, setExecutionMode] = useState<'AUTO' | 'SIGNAL'>('AUTO');
   const [activePair, setActivePair] = useState('EUR/USD OTC');
-  const [timeframe, setTimeframe] = useState('1m');
+  const [timeframe, setTimeframe] = useState<ExpiryTime>('1m');
+  const [candleSec, setCandleSec] = useState<number>(() => getRealtimeCandleSeconds('1m'));
   const [tradeAmount, setTradeAmount] = useState<number>(10);
   const [isMartingale, setIsMartingale] = useState(true);
-  const [martingaleMultiplier, setMartingaleMultiplier] = useState(2.2);
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [martingaleMultiplier] = useState(2.2);
   const [syncStatus, setSyncStatus] = useState<'CONNECTED' | 'SYNCING'>('CONNECTED');
   const [isScanning, setIsScanning] = useState(false);
   const [recentWinToast, setRecentWinToast] = useState<string | null>(null);
@@ -61,10 +62,10 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
   }>({
     action: 'CALL',
     confidence: 98.6,
-    reasoning: 'ChatGPT-4o Neural Intelligence: Bullish SMC Liquidity sweep with double bottom rejection on 15s candle.',
+    reasoning: 'ChatGPT-4o Neural Intelligence: Bullish SMC Liquidity sweep with double bottom rejection on 1m candle.',
     entryPrice: '1.08452',
     payout: 92,
-    timer: 48,
+    timer: getRealtimeCandleSeconds('1m'),
     smcType: 'Liquidity Sweep + FVG Mitigated',
   });
 
@@ -82,64 +83,60 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
     { id: '3', pair: 'USD/JPY OTC', action: 'CALL', amount: 10, result: 'WIN', payout: 19.2, time: '13:54:10' },
   ]);
 
-  // Audio effect generator
-  const playBeep = (type: 'signal' | 'win') => {
-    if (!soundEnabled) return;
-    try {
-      const audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      if (type === 'signal') {
-        osc.frequency.setValueAtTime(880, audioCtx.currentTime);
-        osc.frequency.exponentialRampToValueAtTime(1320, audioCtx.currentTime + 0.12);
-        gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.12);
-        osc.start();
-        osc.stop(audioCtx.currentTime + 0.12);
-      } else {
-        osc.frequency.setValueAtTime(523.25, audioCtx.currentTime);
-        osc.frequency.setValueAtTime(659.25, audioCtx.currentTime + 0.08);
-        osc.frequency.setValueAtTime(783.99, audioCtx.currentTime + 0.16);
-        gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.25);
-        osc.start();
-        osc.stop(audioCtx.currentTime + 0.25);
-      }
-    } catch (e) {}
-  };
+  const totalBarSec = getTimeframeSeconds(timeframe);
 
-  // Candle timer simulation
+  // Synchronized wall-clock candle & Next Bar timer (30s, 1m, 5m)
   useEffect(() => {
+    setCandleSec(getRealtimeCandleSeconds(timeframe));
+    let lastBucket = getCurrentCandleId(timeframe);
     const interval = setInterval(() => {
+      const rem = getRealtimeCandleSeconds(timeframe);
+      const curBucket = getCurrentCandleId(timeframe);
+      setCandleSec(rem);
       setGeminiSignal(prev => ({
         ...prev,
-        timer: prev.timer <= 1 ? 60 : prev.timer - 1,
+        timer: rem,
       }));
+      if (curBucket !== lastBucket) {
+        lastBucket = curBucket;
+        if (isRunning) {
+          const nextAction: 'CALL' | 'PUT' = Math.random() > 0.48 ? 'CALL' : 'PUT';
+          setGeminiSignal(prev => ({
+            ...prev,
+            action: nextAction,
+            confidence: +(96 + Math.random() * 3.6).toFixed(1),
+            timer: rem,
+            reasoning: nextAction === 'CALL'
+              ? `ChatGPT Deep Reasoning (${timeframe}): Fair Value Gap (FVG) mitigated. Volume delta confirms buyers influx.`
+              : `ChatGPT Deep Reasoning (${timeframe}): High volume sell imbalance at resistance. Institutional rejection block triggered.`,
+          }));
+        }
+      }
     }, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [timeframe, isRunning]);
 
-  const handleScanTrigger = () => {
+  const handleScanTrigger = (overrideTf?: ExpiryTime) => {
+    const activeTf = overrideTf || timeframe;
     setIsScanning(true);
     setSyncStatus('SYNCING');
-    playBeep('signal');
 
     setTimeout(() => {
       const actions: ('CALL' | 'PUT')[] = ['CALL', 'PUT'];
       const nextAction = actions[Math.floor(Math.random() * actions.length)];
       const conf = +(96 + Math.random() * 3.6).toFixed(1);
-      
+      const remNow = getRealtimeCandleSeconds(activeTf);
+      setCandleSec(remNow);
+
       setGeminiSignal({
         action: nextAction,
         confidence: conf,
         reasoning: nextAction === 'CALL'
-          ? 'ChatGPT Deep Reasoning: Fair Value Gap (FVG) mitigated. Volume delta confirms Smart Money buyers influx.'
-          : 'ChatGPT Deep Reasoning: High volume sell imbalance at resistance. Institutional rejection block triggered.',
+          ? `ChatGPT Deep Reasoning (${activeTf}): Fair Value Gap (FVG) mitigated. Volume delta confirms Smart Money buyers influx.`
+          : `ChatGPT Deep Reasoning (${activeTf}): High volume sell imbalance at resistance. Institutional rejection block triggered.`,
         entryPrice: (1.08000 + Math.random() * 0.00900).toFixed(5),
         payout: 92,
-        timer: 58,
+        timer: remNow,
         smcType: nextAction === 'CALL' ? 'Bullish BOS + FVG Bounce' : 'Liquidity Hunt + Pin Bar',
       });
 
@@ -159,7 +156,6 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
       ]);
 
       setRecentWinToast(`+$${(tradeAmount * 0.92).toFixed(2)} Profit Recorded`);
-      playBeep('win');
       setTimeout(() => setRecentWinToast(null), 3000);
 
       setIsScanning(false);
@@ -215,13 +211,6 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
             <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
             <span>{syncStatus === 'CONNECTED' ? 'SYNCED' : 'SCANNING'}</span>
           </div>
-          <button 
-            onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 transition cursor-pointer"
-            title="Audio Alert"
-          >
-            {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-cyan-400" /> : <VolumeX className="w-3.5 h-3.5" />}
-          </button>
         </div>
       </div>
 
@@ -305,17 +294,31 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
             </div>
 
             <div className="text-right">
-              <span className="text-[10px] text-slate-400 block font-mono">Candle Expiry</span>
-              <div className="flex items-center gap-1 text-xs font-mono font-black text-cyan-300">
+              <span className="text-[10px] text-slate-400 block font-mono">Candle Time ({timeframe})</span>
+              <div className="flex items-center justify-end gap-1 text-xs font-mono font-black text-cyan-300 tabular-nums">
                 <Clock className="w-3 h-3 text-cyan-400" />
-                <span>00:{geminiSignal.timer < 10 ? `0${geminiSignal.timer}` : geminiSignal.timer}s</span>
+                <span>{formatCandleTimer(candleSec)}</span>
               </div>
+            </div>
+          </div>
+
+          {/* Synchronized Next Bar & Candle Progress Strip */}
+          <div className="bg-slate-950/90 px-2.5 py-1.5 rounded-xl border border-slate-800 space-y-1">
+            <div className="flex items-center justify-between text-[9.5px] font-mono">
+              <span className="text-slate-400">Next Bar ({timeframe})</span>
+              <span className="text-cyan-300 font-bold tabular-nums">{formatCandleTimer(candleSec)} / {formatCandleTimer(totalBarSec)}</span>
+            </div>
+            <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+              <div
+                className="h-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-emerald-400 transition-all duration-1000 ease-linear rounded-full"
+                style={{ width: `${Math.min(100, Math.max(0, (candleSec / totalBarSec) * 100))}%` }}
+              />
             </div>
           </div>
 
           {/* Mini Candlestick Simulation Strip */}
           <div className="bg-slate-950/80 p-2 rounded-xl border border-slate-800 flex items-center justify-between gap-1">
-            <span className="text-[10px] text-slate-400 font-mono">15s Velocity:</span>
+            <span className="text-[10px] text-slate-400 font-mono">{timeframe} Velocity:</span>
             <div className="flex items-center gap-1.5 h-6">
               <div className="w-1.5 h-3 bg-emerald-500/60 rounded-sm" />
               <div className="w-1.5 h-4 bg-emerald-500 rounded-sm" />
@@ -365,12 +368,16 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
 
           {/* Expiry Timeframe */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-2 space-y-1">
-            <span className="text-[10px] text-slate-400 block">Expiry Time</span>
+            <span className="text-[10px] text-slate-400 block">Timeframe</span>
             <div className="grid grid-cols-3 gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-              {['15s', '1m', '5m'].map((tf) => (
+              {(['30s', '1m', '5m'] as ExpiryTime[]).map((tf) => (
                 <button
                   key={tf}
-                  onClick={() => setTimeframe(tf)}
+                  onClick={() => {
+                    setTimeframe(tf);
+                    setCandleSec(getRealtimeCandleSeconds(tf));
+                    handleScanTrigger(tf);
+                  }}
                   className={`py-1 rounded text-[10px] font-mono font-bold transition cursor-pointer ${
                     timeframe === tf
                       ? 'bg-indigo-600 text-white'
@@ -417,12 +424,12 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
           <motion.button
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.96 }}
-            onClick={handleScanTrigger}
+            onClick={() => handleScanTrigger()}
             disabled={isScanning}
             className="py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-indigo-500/40 text-cyan-300 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shadow"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-            <span>{isScanning ? 'Analyzing...' : 'Scan Market'}</span>
+            <span>{isScanning ? `Loading (${timeframe})...` : 'Scan Market'}</span>
           </motion.button>
 
           <motion.button

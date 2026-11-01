@@ -484,18 +484,21 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-slate-400 text-[11px] mb-1">Trade Timing (Candles)</label>
+                    <label className="block text-slate-400 text-[11px] mb-1">Trade Timing (Timeframe)</label>
                     <select
-                      value={settings.expiryTime}
-                      onChange={(e) =>
-                        setSettings((p) => ({ ...p, expiryTime: e.target.value as ExpiryTime }))
-                      }
+                      value={timeframe}
+                      onChange={(e) => {
+                        const val = e.target.value as ExpiryTime;
+                        setTimeframe(val);
+                        setSettings((p) => ({ ...p, expiryTime: val }));
+                      }}
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-slate-100 font-mono text-xs focus:outline-none"
                     >
-                      <option value="1m">1 Candle (1 Minute)</option>
-                      <option value="2m">2 Candles (2 Minutes)</option>
-                      <option value="3m">3 Candles (3 Minutes)</option>
-                      <option value="5m">5 Candles (5 Minutes)</option>
+                      <option value="30s">30s Candle (30 Seconds)</option>
+                      <option value="1m">1m Candle (1 Minute)</option>
+                      <option value="2m">2m Candles (2 Minutes)</option>
+                      <option value="3m">3m Candles (3 Minutes)</option>
+                      <option value="5m">5m Candles (5 Minutes)</option>
                     </select>
                   </div>
 

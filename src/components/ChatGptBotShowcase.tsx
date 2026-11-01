@@ -249,7 +249,7 @@ export const ChatGptBotShowcase: React.FC<ChatGptBotShowcaseProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-300 leading-snug">
-                Trade anywhere from iPhone or Android web browsers with real-time audio alerts and interactive ChatGPT prompts.
+                Trade anywhere from iPhone or Android web browsers with real-time orbital motion telemetry and interactive ChatGPT vectors.
               </p>
               <div className="text-[11px] font-mono text-purple-400 font-bold flex items-center gap-1 pt-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />

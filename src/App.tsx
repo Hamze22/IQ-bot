@@ -19,8 +19,7 @@ import { ChatGptBotShowcase } from './components/ChatGptBotShowcase';
 import { authService } from './services/authService';
 import { fetchAiSignal } from './services/aiService';
 import { downloadExtensionZip } from './utils/extensionExporter';
-import { playSoundAlert } from './utils/audioAlert';
-import { getRealtimeCandleSeconds, formatCandleTimer, getCurrentCandleId } from './utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getCurrentCandleId, getTimeframeSeconds } from './utils/candleTimer';
 import { Sun, Moon } from 'lucide-react';
 import {
   BotStatus,
@@ -55,20 +54,22 @@ function getBasePriceForPair(pair: string): { price: number; step: number; decim
   return { price: 1.0855, step: 0.00010, decimals: 5 }; // EUR/USD & default
 }
 
-// Helper: Generate Pair-Specific 15s Candles
-function generateCandlesForPair(pair: string, count: number = 25): Candle[] {
+// Helper: Generate Pair-Specific & Timeframe-Aligned Candles
+function generateCandlesForPair(pair: string, count: number = 25, tf: ExpiryTime = '1m'): Candle[] {
   const { price: basePrice, step, decimals } = getBasePriceForPair(pair);
   let price = basePrice;
-  const now = Date.now();
+  const intervalMs = getTimeframeSeconds(tf) * 1000;
+  const currentBucket = getCurrentCandleId(tf);
   return Array.from({ length: count }).map((_, i) => {
     const delta = (Math.random() - 0.48) * step * 2;
     price = +(price + delta).toFixed(decimals);
     const open = +(price - (Math.random() - 0.5) * step).toFixed(decimals);
     const high = +(Math.max(price, open) + Math.random() * step * 1.5).toFixed(decimals);
     const low = +(Math.min(price, open) - Math.random() * step * 1.5).toFixed(decimals);
+    const ts = currentBucket - (count - 1 - i) * intervalMs;
     return {
-      timestamp: now - (count - i) * 15000,
-      timeString: new Date(now - (count - i) * 15000).toLocaleTimeString([], {
+      timestamp: ts,
+      timeString: new Date(ts).toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
@@ -136,15 +137,18 @@ export default function App() {
   }, []);
 
   // Pair-specific initial state
-  const [candles, setCandles] = useState<Candle[]>(() => generateCandlesForPair('EUR/USD'));
+  const [timeframe, setTimeframeState] = useState<ExpiryTime>('1m');
+  const [candles, setCandles] = useState<Candle[]>(() => generateCandlesForPair('EUR/USD', 25, '1m'));
   const [currentPrice, setCurrentPrice] = useState<number>(() => {
-    const initialCandles = generateCandlesForPair('EUR/USD');
+    const initialCandles = generateCandlesForPair('EUR/USD', 25, '1m');
     return initialCandles[initialCandles.length - 1].close;
   });
-  const [timeframe, setTimeframe] = useState<ExpiryTime>('1m');
 
   // Sync refs for async timers
   const balance = mode === 'DEMO' ? demoBalance : realBalance;
+
+  const timeframeRef = useRef<ExpiryTime>(timeframe);
+  timeframeRef.current = timeframe;
 
   const currentPriceRef = useRef(currentPrice);
   currentPriceRef.current = currentPrice;
@@ -169,7 +173,7 @@ export default function App() {
     mode: 'DEMO',
     minConfidence: 90,
     payoutRate: 88,
-    soundAlerts: true,
+    soundAlerts: false,
     desktopNotifications: true,
     analysisCandleCount: 10,
     martingale: {
@@ -565,45 +569,66 @@ export default function App() {
     return () => clearTimeout(timeout);
   }, [totalWins, totalLosses, totalTrades, winRate, profitToday, mode, demoBalance, realBalance, trades, signals, botStatus]);
 
-  // 1. Dynamic Pair Switch Handler: Reset price, candles & fetch live AI signal
+  // Keep timeframe and settings.expiryTime 100% synchronized in both directions
+  const setTimeframe = useCallback((nextTf: ExpiryTime) => {
+    timeframeRef.current = nextTf;
+    setTimeframeState(nextTf);
+    setSettings((prev) => (prev.expiryTime === nextTf ? prev : { ...prev, expiryTime: nextTf }));
+  }, []);
+
+  useEffect(() => {
+    if (settings.expiryTime !== timeframe) {
+      timeframeRef.current = settings.expiryTime;
+      setTimeframeState(settings.expiryTime);
+    }
+  }, [settings.expiryTime, timeframe]);
+
+  // 1. Dynamic Pair & Timeframe Switch Handler: Align candle intervals & fetch live AI signal
   useEffect(() => {
     const pairVal = activePair;
-    const newCandles = generateCandlesForPair(pairVal);
+    const tfVal = timeframe;
+    const durationSec = getTimeframeSeconds(tfVal);
+    const newCandles = generateCandlesForPair(pairVal, 25, tfVal);
     setCandles(newCandles);
     const latestPrice = newCandles[newCandles.length - 1].close;
     setCurrentPrice(latestPrice);
     currentPriceRef.current = latestPrice;
 
-    // Reset signal lock on pair change
+    // Reset signal & cooldown locks on pair or timeframe change
     lastEvaluatedCandleIdRef.current = 0;
+    cooldownUntilCandleIdRef.current = 0;
 
-    // Instantly query backend AI signal for new pair
-    fetchAiSignal(pairVal, latestPrice, newCandles, settings.minConfidence, settings.expiryTime)
+    // Instantly query backend AI signal for new pair & timeframe
+    fetchAiSignal(pairVal, latestPrice, newCandles, settingsRef.current.minConfidence, tfVal)
       .then((sig) => {
         const displayPair = pairVal === '⚡ Auto-Sync (Pocket Option Chart)' ? 'EUR/USD (PO Chart)' : pairVal;
+        const currentBucket = getCurrentCandleId(tfVal);
         const fullSig: Signal = {
           id: makeUniqueId('sig'),
           timestamp: new Date().toLocaleTimeString(),
           pair: displayPair,
           decision: sig.decision || 'CALL',
           confidence: sig.confidence || 88,
-          reason: sig.reason || `1m Fast Strategy (${displayPair}): Technical setup detected.`,
+          reason: sig.reason || `${tfVal} Strategy (${displayPair}): Technical setup detected.`,
           confluences: sig.confluences || [
-            '15s EMA 10 & 25 Trend Alignment',
+            `${tfVal} EMA 10 & 25 Trend Alignment`,
             'MACD Histogram Momentum Expansion',
-            '15s Candlestick Reversal Confirmation',
+            `${tfVal} Candlestick Reversal Confirmation`,
             'RSI (14) Momentum Filter',
           ],
           riskLevel: sig.riskLevel || 'LOW',
-          suggestedExpiry: settings.expiryTime,
+          suggestedExpiry: tfVal,
           trendDirection: sig.trendDirection || 'BULLISH',
           price: latestPrice,
+          candleDurationSec: durationSec,
+          lockUntil: currentBucket + durationSec * 1000,
         };
+        lastEvaluatedCandleIdRef.current = currentBucket;
         setActiveSignal(fullSig);
         setSignals((prev) => [fullSig, ...prev.slice(0, 19)]);
       })
-      .catch((err) => console.warn('Pair change signal error:', err));
-  }, [activePair]);
+      .catch((err) => console.warn('Pair/timeframe change signal error:', err));
+  }, [activePair, timeframe]);
 
   // 2. Real-time Tick & Candle Rollover Simulation with Dynamic Uptrend / Downtrend / L-Shape Waves
   useEffect(() => {
@@ -630,17 +655,17 @@ export default function App() {
       const newPrice = +(currentPriceRef.current + tickDelta).toFixed(decimals);
       setCurrentPrice(newPrice);
 
-      const now = Date.now();
+      const currentBucketTs = getCurrentCandleId(timeframeRef.current);
       setCandles((prev) => {
         if (prev.length === 0) return prev;
         const lastIndex = prev.length - 1;
         const last = prev[lastIndex];
 
-        // Spawn a fresh live candle every 10 seconds so the 10-candle scanner tracks moving candle series live
-        if (now - last.timestamp >= 10000) {
+        // Spawn a fresh live candle at each exact timeframe boundary (30s -> 30s, 1m -> 60s, 5m -> 300s)
+        if (last.timestamp < currentBucketTs) {
           const freshCandle: Candle = {
-            timestamp: now,
-            timeString: new Date(now).toLocaleTimeString([], {
+            timestamp: currentBucketTs,
+            timeString: new Date(currentBucketTs).toLocaleTimeString([], {
               hour: '2-digit',
               minute: '2-digit',
               second: '2-digit',
@@ -681,18 +706,21 @@ export default function App() {
   settingsRef.current = settings;
 
   // Real-time AI Market Signal Scanner with Candle Signal Locking & Automatic Execution
-  const scanMarketSignal = useCallback(async () => {
+  const scanMarketSignal = useCallback(async (forceRefresh: boolean = false) => {
     const pairVal = activePairRef.current;
     const priceVal = currentPriceRef.current;
     const curSettings = settingsRef.current;
+    const curTf = timeframeRef.current || curSettings.expiryTime;
     const curCandles = candlesRef.current;
-    const currentCandleId = getCurrentCandleId(curSettings.expiryTime);
+    const candleDurationSec = getTimeframeSeconds(curTf);
+    const candleDurationMs = candleDurationSec * 1000;
+    const currentCandleId = getCurrentCandleId(curTf);
 
     // 🔒 Signal Locking & Cooldown Check: Do NOT execute back-to-back trades without rest candle
     const isUnderCooldown = currentCandleId < cooldownUntilCandleIdRef.current;
     setIsCooldownActive(isUnderCooldown);
 
-    if (lastEvaluatedCandleIdRef.current === currentCandleId && activeSignalRef.current) {
+    if (!forceRefresh && lastEvaluatedCandleIdRef.current === currentCandleId && activeSignalRef.current) {
       // If bot is running and hasn't traded this candle yet, attempt auto execution only if NOT in cooldown
       if (
         botStatusRef.current === 'RUNNING' &&
@@ -703,8 +731,7 @@ export default function App() {
         activeSignalRef.current.confidence >= curSettings.minConfidence
       ) {
         lastExecutedTradeCandleIdRef.current = currentCandleId;
-        // ⚡ 2-CANDLE PACING: Enforce exactly 1 trade every 2 candles (2 * candleDurationMs)
-        const candleDurationMs = curSettings.expiryTime === '30s' ? 30000 : curSettings.expiryTime === '5m' ? 300000 : 60000;
+        // ⚡ 2-CANDLE PACING: Enforce 1 trade every 2 candles (2 * candleDurationMs)
         cooldownUntilCandleIdRef.current = currentCandleId + (candleDurationMs * 2);
         openNewTradePosition(activeSignalRef.current.decision as 'CALL' | 'PUT', activeSignalRef.current.confidence, pairVal);
       }
@@ -717,7 +744,7 @@ export default function App() {
         priceVal,
         curCandles,
         curSettings.minConfidence,
-        curSettings.expiryTime
+        curTf
       );
 
       const displayPair = pairVal === '⚡ Auto-Sync (Pocket Option Chart)' ? 'EUR/USD (PO Chart)' : pairVal;
@@ -731,7 +758,7 @@ export default function App() {
         pair: displayPair,
         decision: sig.decision || 'CALL',
         confidence: sig.confidence || 88,
-        reason: sig.reason || `1m Strategy (${displayPair}): Trend-aligned setup detected.`,
+        reason: sig.reason || `${curTf} Strategy (${displayPair}): Trend-aligned setup detected.`,
         confluences: sig.confluences || [
           'Trend Direction Protection Active',
           'Bollinger Bands S/R Pullback Confirmation',
@@ -739,13 +766,13 @@ export default function App() {
           'RSI 7 Turning Curve Filter',
         ],
         riskLevel: sig.riskLevel || 'LOW',
-        suggestedExpiry: curSettings.expiryTime,
+        suggestedExpiry: curTf,
         trendDirection: sig.trendDirection || 'BULLISH',
         price: priceVal,
         targetPrice,
         expectedPips: 3.8,
-        candleDurationSec: 60,
-        lockUntil: currentCandleId + 60000,
+        candleDurationSec,
+        lockUntil: currentCandleId + candleDurationMs,
       };
 
       // Lock this signal for the current candle timestamp
@@ -763,8 +790,6 @@ export default function App() {
         fullSig.confidence >= curSettings.minConfidence
       ) {
         lastExecutedTradeCandleIdRef.current = currentCandleId;
-        // ⚡ 2-CANDLE PACING: Enforce exactly 1 trade every 2 candles (2 * candleDurationMs)
-        const candleDurationMs = curSettings.expiryTime === '30s' ? 30000 : curSettings.expiryTime === '5m' ? 300000 : 60000;
         cooldownUntilCandleIdRef.current = currentCandleId + (candleDurationMs * 2);
         openNewTradePosition(fullSig.decision as 'CALL' | 'PUT', fullSig.confidence, pairVal);
       }
@@ -869,7 +894,8 @@ export default function App() {
 
     const tradePair = customPair || activePairRef.current;
     const curSettings = settingsRef.current;
-    const expirySec = curSettings.expiryTime === '30s' ? 10 : curSettings.expiryTime === '1m' ? 15 : 30;
+    const curTf = timeframeRef.current || curSettings.expiryTime;
+    const expirySec = getTimeframeSeconds(curTf);
 
     let tradeStake = curSettings.tradeAmount;
     if (curSettings.martingale?.enabled) {
@@ -889,7 +915,7 @@ export default function App() {
       currentPrice: currentPriceRef.current,
       remainingSeconds: expirySec,
       totalSeconds: expirySec,
-      expiryTime: curSettings.expiryTime,
+      expiryTime: curTf,
       mode: modeRef.current,
       confidence: confidenceVal,
     };
@@ -1137,7 +1163,7 @@ export default function App() {
               setTimeframe={setTimeframe}
               onManualTrade={executeManualTrade}
               onDownloadZip={handleDownloadZip}
-              onScanSignal={scanMarketSignal}
+              onScanSignal={() => scanMarketSignal(true)}
               currentUser={currentUser}
               onOpenLogin={() => setIsLoginModalOpen(true)}
               onOpenPayment={() => setIsPaymentModalOpen(true)}
@@ -1156,13 +1182,13 @@ export default function App() {
         {activeTab === 'mobilebot' && (
           <div className="py-2 w-full flex flex-col items-center justify-center">
             {/* Header info shown only on PC/Laptop */}
-            <div className="hidden min-[1050px]:flex items-center justify-between w-full max-w-[430px] mb-3 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 text-[11px] font-mono text-slate-300 shadow-md">
+            <div className="hidden min-[1050px]:flex items-center justify-between w-full max-w-[430px] mb-3 px-3.5 py-1.5 rounded-full bg-slate-900/90 border border-slate-800 text-[11px] font-mono text-slate-300 shadow-md">
               <span className="flex items-center gap-1.5 font-bold">
-                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-                <span>📱 MOBILE BOT PREVIEW (PC / LAPTOP FRAME)</span>
+                <span className="w-2 h-2 rounded-full bg-sky-400" />
+                <span>STUDIO INSTRUMENT FRAME</span>
               </span>
-              <span className="text-[10px] text-cyan-400 font-extrabold bg-cyan-500/10 px-1.5 py-0.5 rounded border border-cyan-500/30">
-                PWA FRAME
+              <span className="text-[10px] text-sky-400 font-extrabold">
+                9:16 VERTICAL
               </span>
             </div>
 
@@ -1195,7 +1221,7 @@ export default function App() {
                   timeframe={timeframe}
                   setTimeframe={setTimeframe}
                   onManualTrade={executeManualTrade}
-                  onScanSignal={scanMarketSignal}
+                  onScanSignal={() => scanMarketSignal(true)}
                   currentUser={currentUser}
                   onOpenLogin={() => setIsLoginModalOpen(true)}
                   onOpenPayment={() => setIsPaymentModalOpen(true)}

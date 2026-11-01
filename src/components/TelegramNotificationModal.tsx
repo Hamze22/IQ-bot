@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { TradingSettings } from '../types';
-import { X, Bell, Send, Volume2, ShieldCheck } from 'lucide-react';
+import { X, Bell, Send } from 'lucide-react';
 
 interface TelegramNotificationModalProps {
   isOpen: boolean;
@@ -62,7 +62,7 @@ Reason: Test notification dispatch successfully verified!`;
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2">
             <Bell className="w-5 h-5 text-emerald-400" />
-            <h3 className="text-sm font-bold">Sound & Telegram Signal Alerts</h3>
+            <h3 className="text-sm font-bold">Telegram &amp; Browser Signal Alerts</h3>
           </div>
           <button
             onClick={onClose}
@@ -74,20 +74,6 @@ Reason: Test notification dispatch successfully verified!`;
 
         <div className="space-y-3 text-xs">
           {/* Toggles */}
-          <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950 border border-slate-800">
-            <div className="flex items-center gap-2">
-              <Volume2 className="w-4 h-4 text-emerald-400" />
-              <span>Audio Sound Alerts</span>
-            </div>
-            <input
-              type="checkbox"
-              checked={settings.soundAlerts}
-              onChange={(e) =>
-                setSettings((prev) => ({ ...prev, soundAlerts: e.target.checked }))
-              }
-              className="w-4 h-4 rounded bg-slate-900 border-slate-800 text-emerald-500"
-            />
-          </div>
 
           <div className="flex items-center justify-between p-3 rounded-xl bg-slate-950 border border-slate-800">
             <div className="flex items-center gap-2">

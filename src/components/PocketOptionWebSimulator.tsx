@@ -6,7 +6,8 @@ import { ConfidenceCircleGauge } from './ConfidenceCircleGauge';
 import { RsiGauge } from './RsiGauge';
 import { IQBotLogo } from './IQBotLogo';
 import { GeminiVerificationModal } from './GeminiVerificationModal';
-import { getRealtimeCandleSeconds, formatCandleTimer } from '../utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds } from '../utils/candleTimer';
+import { showSafeToast } from '../utils/safeAlert';
 import {
   GripHorizontal,
   Play,
@@ -99,7 +100,10 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
   const [candleSec, setCandleSec] = useState<number>(() => getRealtimeCandleSeconds(timeframe));
   const [isVerifyModalOpen, setIsVerifyModalOpen] = useState<boolean>(false);
 
+  const totalBarSec = getTimeframeSeconds(timeframe);
+
   useEffect(() => {
+    setCandleSec(getRealtimeCandleSeconds(timeframe));
     const timer = setInterval(() => {
       setCandleSec(getRealtimeCandleSeconds(timeframe));
     }, 1000);
@@ -486,25 +490,43 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   </div>
                 </div>
 
-                {/* 2. Essential Candle Timer & 2-Candle Pacing Card */}
+                {/* 2. Essential Candle Timer & Next Bar Pacing Card */}
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-1.5 space-y-1">
                   <div className="flex items-center justify-between text-[8px] font-mono font-bold text-cyan-400">
-                    <span className="flex items-center gap-1">
+                    <div className="flex items-center gap-1">
                       <Clock className="w-3 h-3 text-cyan-400 animate-pulse" />
-                      CANDLE TIMER:
-                    </span>
-                    <span className="font-black text-cyan-300 text-xs">{formatCandleTimer(candleSec)}</span>
+                      <span>CANDLE ({timeframe}):</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-0.5 bg-slate-950 p-0.5 rounded border border-slate-800">
+                        {(['30s', '1m', '5m'] as ExpiryTime[]).map((tf) => (
+                          <button
+                            key={tf}
+                            type="button"
+                            onClick={() => setTimeframe(tf)}
+                            className={`px-1 py-0.2 rounded text-[7px] font-mono font-black transition cursor-pointer ${
+                              timeframe === tf
+                                ? 'bg-cyan-500 text-slate-950'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {tf}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="font-black text-cyan-300 text-xs tabular-nums">{formatCandleTimer(candleSec)}</span>
+                    </div>
                   </div>
                   <div className="w-full bg-slate-950 h-1.5 rounded-full overflow-hidden border border-slate-800">
                     <div
-                      className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-1000"
+                      className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-1000 ease-linear"
                       style={{
-                        width: `${(candleSec / (timeframe === '30s' ? 30 : timeframe === '5m' ? 300 : 60)) * 100}%`,
+                        width: `${Math.min(100, Math.max(0, (candleSec / totalBarSec) * 100))}%`,
                       }}
                     />
                   </div>
                   <div className="flex items-center justify-between text-[7px] font-mono text-slate-400 pt-0.5">
-                    <span className="text-emerald-400 font-bold">⚡ 1 Trade / 2 Candles</span>
+                    <span className="text-emerald-400 font-bold">Next Bar ({timeframe}): {formatCandleTimer(candleSec)}</span>
                     <span>Target: {decision === 'CALL' ? '+3.5' : '-3.5'} pips</span>
                   </div>
                 </div>
@@ -569,7 +591,7 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                         try { playSoundAlert('stop'); } catch (e) {}
                       } else {
                         if (activeUser && activeUser.status === 'REJECTED') {
-                          alert('🔒 ACCESS DENIED: Account has been rejected by Admin.');
+                          showSafeToast('🔒 ACCESS DENIED: Account has been rejected by Admin.', 'error');
                           return;
                         }
                         setBotStatus('RUNNING');
@@ -744,7 +766,7 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                         try { playSoundAlert('stop'); } catch (e) {}
                       } else {
                         if (activeUser && activeUser.status === 'REJECTED') {
-                          alert('🔒 ACCESS DENIED: Account has been rejected by Admin.');
+                          showSafeToast('🔒 ACCESS DENIED: Account has been rejected by Admin.', 'error');
                           return;
                         }
                         setBotStatus('RUNNING');
@@ -827,7 +849,7 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                     ⚡ AI SIGNAL ENGINE
                   </span>
                   <span className="bg-cyan-500/20 text-cyan-400 font-mono text-[7px] px-1.5 py-0.5 rounded border border-cyan-500/30">
-                    1m Candle Sync
+                    {timeframe} Candle Sync
                   </span>
                 </div>
 
@@ -850,9 +872,9 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                       </div>
                       <p className="text-[8.5px] text-slate-400 line-clamp-1 group-hover:text-slate-200">
                         {decision === 'CALL'
-                          ? '1M Reversal: Lower Band + RSI 7 (<30) + EMA 5 cross'
+                          ? `${timeframe.toUpperCase()} Reversal: Lower Band + RSI 7 (<30) + EMA 5 cross`
                           : decision === 'PUT'
-                          ? '1M Reversal: Upper Band + RSI 7 (>70) + EMA 5 cross'
+                          ? `${timeframe.toUpperCase()} Reversal: Upper Band + RSI 7 (>70) + EMA 5 cross`
                           : 'Confluence filter active. Scanning for 85+ setup.'}
                       </p>
                     </div>
@@ -862,14 +884,32 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   </span>
                 </div>
 
-                {/* 1-2 Candle Timer */}
-                <div className="bg-slate-950 border border-cyan-500/30 p-1.5 rounded-lg">
+                {/* Dynamic Timeframe Candle & Next Bar Timer */}
+                <div className="bg-slate-950 border border-cyan-500/30 p-1.5 rounded-lg space-y-1">
                   <div className="flex items-center justify-between text-[8px] font-bold text-cyan-400 font-mono">
-                    <span className="flex items-center gap-1">⏰ 1-2 CANDLE TIMER</span>
-                    <span className="font-black text-cyan-300 text-[11px]">{formatCandleTimer(candleSec)}</span>
+                    <span className="flex items-center gap-1">⏰ {timeframe} CANDLE & NEXT BAR</span>
+                    <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded border border-slate-800">
+                        {(['30s', '1m', '5m'] as ExpiryTime[]).map((tf) => (
+                          <button
+                            key={tf}
+                            type="button"
+                            onClick={() => setTimeframe(tf)}
+                            className={`px-1 py-0.2 rounded text-[7px] font-mono font-black transition cursor-pointer ${
+                              timeframe === tf
+                                ? 'bg-cyan-500 text-slate-950'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {tf}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="font-black text-cyan-300 text-[11px] tabular-nums">{formatCandleTimer(candleSec)}</span>
+                    </div>
                   </div>
-                  <div className="w-full bg-slate-900 h-1 rounded-full overflow-hidden mt-1 border border-slate-800">
-                    <div className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-1000" style={{ width: `${(candleSec / (timeframe === '30s' ? 30 : timeframe === '5m' ? 300 : 60)) * 100}%` }} />
+                  <div className="w-full bg-slate-900 h-1 rounded-full overflow-hidden border border-slate-800">
+                    <div className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-1000 ease-linear" style={{ width: `${Math.min(100, Math.max(0, (candleSec / totalBarSec) * 100))}%` }} />
                   </div>
                 </div>
 
@@ -883,7 +923,7 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
 
                 {/* Target Close Price */}
                 <div className="text-[8px] font-mono font-bold bg-slate-950 border border-slate-800 py-1 px-2 rounded-lg text-center text-rose-400">
-                  Target Close (1-2m): {(decision === 'CALL' ? currentPrice + 0.00035 : currentPrice - 0.00035).toFixed(activePair.includes('JPY') ? 3 : 5)} ({decision === 'CALL' ? '+3.5' : '-3.5'} pips)
+                  Target Close ({timeframe}): {(decision === 'CALL' ? currentPrice + 0.00035 : currentPrice - 0.00035).toFixed(activePair.includes('JPY') ? 3 : 5)} ({decision === 'CALL' ? '+3.5' : '-3.5'} pips)
                 </div>
 
                 {/* Signal Banner */}

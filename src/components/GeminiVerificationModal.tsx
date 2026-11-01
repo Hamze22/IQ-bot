@@ -25,15 +25,27 @@ interface GeminiVerificationModalProps {
   onClose: () => void;
   signal: Signal | null;
   candles: Candle[];
-  strategyFlags: StrategyFlags;
+  currentPrice?: number;
+  strategyFlags?: StrategyFlags | Record<string, boolean>;
   onExecuteTrade?: (decision: 'CALL' | 'PUT') => void;
 }
+
+const DEFAULT_STRATEGY_FLAGS: Record<string, boolean> = {
+  bollingerExtreme: true,
+  rsiReversal: true,
+  emaAlignment: true,
+  supportResistance: true,
+  candleConfirmation: true,
+  volumeFilter: true,
+  volatilityFilter: true,
+};
 
 export const GeminiVerificationModal: React.FC<GeminiVerificationModalProps> = ({
   isOpen,
   onClose,
   signal,
   candles,
+  currentPrice,
   strategyFlags,
   onExecuteTrade,
 }) => {
@@ -45,12 +57,16 @@ export const GeminiVerificationModal: React.FC<GeminiVerificationModalProps> = (
     if (!signal) return;
     setLoading(true);
     try {
+      const mergedFlags: Record<string, boolean> = {
+        ...DEFAULT_STRATEGY_FLAGS,
+        ...(strategyFlags ? (strategyFlags as unknown as Record<string, boolean>) : {}),
+      };
       const result = await verifySetupWithGemini(
         signal.pair,
-        signal.price,
+        currentPrice ?? signal.price,
         candles,
         signal,
-        strategyFlags
+        mergedFlags
       );
       setVerification(result);
     } catch (err) {
@@ -152,30 +168,30 @@ export const GeminiVerificationModal: React.FC<GeminiVerificationModalProps> = (
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Deep Multi-Confluence Validation & Statistical Accuracy Auditor for 1M Pocket Option Setups
+                Deep Multi-Confluence Validation &amp; Statistical Alignment Auditor for 1M Setups
               </p>
             </div>
           </div>
 
-          {/* Current Signal Summary Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs font-mono">
+          {/* Current Setup Summary Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs font-mono tabular-nums">
             <div>
-              <span className="text-[10px] text-slate-500 uppercase block">Asset Pair</span>
-              <span className="font-bold text-slate-200">{signal.pair}</span>
+              <span className="text-[10px] text-slate-500 uppercase block">Market Stream</span>
+              <span className="font-bold text-slate-200">{signal.pair.replace(/\s*OTC\b/gi, ' · 24H')}</span>
             </div>
             <div>
               <span className="text-[10px] text-slate-500 uppercase block">Live Price</span>
-              <span className="font-bold text-slate-200">{signal.price}</span>
+              <span className="font-bold text-slate-200">{currentPrice ?? signal.price}</span>
             </div>
             <div>
-              <span className="text-[10px] text-slate-500 uppercase block">Signal Under Audit</span>
+              <span className="text-[10px] text-slate-500 uppercase block">Vector Under Audit</span>
               <span
                 className={`font-black flex items-center gap-1 ${
-                  isCall ? 'text-emerald-400' : isPut ? 'text-rose-400' : 'text-slate-400'
+                  isCall ? 'text-sky-400' : isPut ? 'text-amber-400' : 'text-slate-400'
                 }`}
               >
                 {isCall ? <TrendingUp className="w-3.5 h-3.5" /> : isPut ? <TrendingDown className="w-3.5 h-3.5" /> : null}
-                {signal.decision}
+                {isCall ? 'NORTH · UP' : isPut ? 'SOUTH · DOWN' : signal.decision}
               </span>
             </div>
             <div>
@@ -300,15 +316,15 @@ export const GeminiVerificationModal: React.FC<GeminiVerificationModalProps> = (
             </div>
           </div>
 
-          {/* Timing & Execution Guidance */}
+          {/* Timing & Alignment Guidance */}
           <div className="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 space-y-1 text-xs">
             <div className="flex items-center gap-1.5 text-cyan-300 font-bold">
               <Clock className="w-3.5 h-3.5" />
-              <span>Execution Timing & Pocket Option Strategy Rule:</span>
+              <span>Bar-Open Alignment Rule:</span>
             </div>
             <p className="text-slate-300 text-[11px] leading-relaxed">
               {verification?.timingGuidance ||
-                'Execute trade strictly on the open of the next 1-minute candle with 60-second expiration. Avoid entering late after price has moved more than 2 pips.'}
+                'Align strictly on the opening of the next 1-minute bar with a 60-second window. Avoid late entries after price displaces beyond 2 pips.'}
             </p>
           </div>
 
@@ -339,12 +355,12 @@ export const GeminiVerificationModal: React.FC<GeminiVerificationModalProps> = (
                   }}
                   className={`px-4 py-2 text-slate-950 font-black text-xs rounded-xl shadow-lg transition flex items-center gap-1.5 cursor-pointer ${
                     isCall
-                      ? 'bg-emerald-400 hover:bg-emerald-300 shadow-emerald-500/20'
-                      : 'bg-rose-400 hover:bg-rose-300 shadow-rose-500/20'
+                      ? 'bg-sky-400 hover:bg-sky-300 shadow-sky-500/20'
+                      : 'bg-amber-400 hover:bg-amber-300 shadow-amber-500/20'
                   }`}
                 >
                   <Zap className="w-3.5 h-3.5 fill-current" />
-                  EXECUTE {signal.decision} ON VERIFIED SETUP
+                  CONFIRM {isCall ? 'NORTH · UP' : 'SOUTH · DOWN'}
                 </button>
               )}
             </div>

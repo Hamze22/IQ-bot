@@ -69,11 +69,62 @@
     } catch (e) {}
   }
 
-  // Load saved stats and forced-overlay hosts
-  safeStorageGet(['overlayTradeStats', 'forceOverlayHosts'], (res) => {
+  let activeTimeframe = '1m';
+  let manualOverlayTimeframe = null;
+
+  function normalizeTimeframeCode(raw) {
+    if (!raw) return null;
+    const t = String(raw).trim().toLowerCase();
+    if (t === '30s' || t === 's30' || t === '00:00:30') return '30s';
+    if (t === '1m' || t === 'm1' || t === '60s' || t === 's60' || t === '00:01:00') return '1m';
+    if (t === '2m' || t === 'm2' || t === '00:02:00') return '2m';
+    if (t === '3m' || t === 'm3' || t === '00:03:00') return '3m';
+    if (t === '5m' || t === 'm5' || t === '00:05:00') return '5m';
+    return null;
+  }
+
+  function getTimeframeDurationSec(tf) {
+    if (tf === '30s') return 30;
+    if (tf === '2m') return 120;
+    if (tf === '3m') return 180;
+    if (tf === '5m') return 300;
+    return 60;
+  }
+
+  function detectChartTimeframeOnPage() {
+    const tfSelectors = [
+      '.chart-timeframe',
+      '.timeframes-button',
+      '.timeframe-select',
+      '[class*="timeframe"] .value',
+      '[class*="timeframe"]',
+      '[data-test*="timeframe"]'
+    ];
+    for (const sel of tfSelectors) {
+      const els = document.querySelectorAll(sel);
+      for (const el of els) {
+        if (el && el.textContent) {
+          const txt = el.textContent.trim();
+          const m = txt.match(/\b(S30|30S|M1|1M|M2|2M|M3|3M|M5|5M)\b/i);
+          if (m && m[1]) {
+            const norm = normalizeTimeframeCode(m[1]);
+            if (norm) return norm;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  // Load saved stats, timeframe settings, and forced-overlay hosts
+  safeStorageGet(['overlayTradeStats', 'forceOverlayHosts', 'botSettings'], (res) => {
     if (res.overlayTradeStats) {
       tradeStats = { ...tradeStats, ...res.overlayTradeStats };
       updateOverlayStatsUI();
+    }
+    if (res.botSettings && res.botSettings.expiryTime) {
+      const savedTf = normalizeTimeframeCode(res.botSettings.expiryTime);
+      if (savedTf) activeTimeframe = savedTf;
     }
     const host = (window.location.hostname || '').toLowerCase();
     if (Array.isArray(res.forceOverlayHosts) && host && res.forceOverlayHosts.includes(host)) {
@@ -257,14 +308,25 @@
     };
   }
 
+  function getEffectiveTimeframe() {
+    if (manualOverlayTimeframe) return manualOverlayTimeframe;
+    const detected = detectChartTimeframeOnPage();
+    if (detected) return detected;
+    return activeTimeframe || '1m';
+  }
+
   function getActiveCandleBlockId() {
-    return Math.floor(Date.now() / 60000);
+    const tf = getEffectiveTimeframe();
+    const durMs = getTimeframeDurationSec(tf) * 1000;
+    return Math.floor(Date.now() / durMs);
   }
 
   function getCandleRemainingSeconds() {
-    const now = new Date();
-    const rem = 60 - now.getSeconds();
-    return rem === 0 ? 60 : rem;
+    const tf = getEffectiveTimeframe();
+    const durSec = getTimeframeDurationSec(tf);
+    const epochSec = Math.floor(Date.now() / 1000);
+    const rem = durSec - (epochSec % durSec);
+    return rem <= 0 ? durSec : rem;
   }
 
   let currentLockedSignal = null;
@@ -288,7 +350,7 @@
   }
 
   function checkActiveUserLicense() {
-    safeStorageGet(['activeUser', 'userEmail', 'iqbot_users_v1', 'overlayTradeStats'], (res) => {
+    safeStorageGet(['activeUser', 'userEmail', 'iqbot_users_v1', 'overlayTradeStats', 'botSettings'], (res) => {
       let user = res.activeUser;
       if (!user && res.userEmail && Array.isArray(res.iqbot_users_v1)) {
         user = res.iqbot_users_v1.find((u) => (u.email || '').toLowerCase() === (res.userEmail || '').toLowerCase());
@@ -297,6 +359,10 @@
         if (fresh) user = fresh;
       }
       activeUserAccount = user || DEFAULT_VIP_USER;
+      if (res.botSettings && res.botSettings.expiryTime && !manualOverlayTimeframe) {
+        const savedTf = normalizeTimeframeCode(res.botSettings.expiryTime);
+        if (savedTf) activeTimeframe = savedTf;
+      }
       if (res.overlayTradeStats) {
         tradeStats = { ...tradeStats, ...res.overlayTradeStats };
         updateOverlayStatsUI();
@@ -1537,15 +1603,20 @@
         '</div>' +
 
         '<div class="po-inner-card" style="background: rgba(15,23,42,0.9); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 6px 8px;">' +
-          '<div style="display: flex; justify-content: space-between; align-items: center; font-size: 8px; font-family: monospace; font-weight: 800; color: #38bdf8;">' +
-            '<span>⏰ CANDLE TIMER:</span>' +
-            '<span id="po-candle-timer-val" style="font-size: 10.5px; font-weight: 900; color: #38bdf8;">00:48</span>' +
+          '<div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 8px; font-family: monospace; font-weight: 800; color: #38bdf8;">' +
+            '<span id="po-candle-timer-label">⏰ CANDLE (1m):</span>' +
+            '<div style="display: flex; align-items: center; gap: 3px;">' +
+              '<button id="po-tf-30s" style="background: #020617; border: 1px solid rgba(255,255,255,0.12); color: #94a3b8; font-size: 7px; font-weight: 900; padding: 1px 4px; border-radius: 3px; cursor: pointer;">30s</button>' +
+              '<button id="po-tf-1m" style="background: #06b6d4; border: 1px solid #22d3ee; color: #020617; font-size: 7px; font-weight: 900; padding: 1px 4px; border-radius: 3px; cursor: pointer;">1m</button>' +
+              '<button id="po-tf-5m" style="background: #020617; border: 1px solid rgba(255,255,255,0.12); color: #94a3b8; font-size: 7px; font-weight: 900; padding: 1px 4px; border-radius: 3px; cursor: pointer;">5m</button>' +
+              '<span id="po-candle-timer-val" style="font-size: 10.5px; font-weight: 900; color: #38bdf8; margin-left: 2px;">01:00</span>' +
+            '</div>' +
           '</div>' +
           '<div style="width: 100%; height: 4px; background: #020617; border-radius: 2px; overflow: hidden; margin: 4px 0 3px 0; border: 1px solid rgba(255,255,255,0.05);">' +
-            '<div id="po-candle-timer-bar" style="width: 80%; height: 100%; background: linear-gradient(90deg, #22d3ee, #10b981); transition: width 1s linear;"></div>' +
+            '<div id="po-candle-timer-bar" style="width: 100%; height: 100%; background: linear-gradient(90deg, #22d3ee, #10b981); transition: width 1s linear;"></div>' +
           '</div>' +
           '<div style="display: flex; justify-content: space-between; font-size: 7.5px; font-family: monospace; color: #94a3b8;">' +
-            '<span style="color: #34d399; font-weight: 800;">⚡ SCANNING 10/2 CANDLES</span>' +
+            '<span id="po-next-bar-label" style="color: #34d399; font-weight: 800;">⚡ NEXT BAR (1m): 01:00</span>' +
             '<span id="po-target-label">Target: +3.5 pips</span>' +
           '</div>' +
         '</div>' +
@@ -1606,6 +1677,7 @@
     // Auto-display empty L-Shape 10/2 scanner reticle on chart
     toggleLShapeChartScanner(true);
     updateOverlayStatsUI();
+    refreshOverlayTimerDisplay();
 
     const header = document.getElementById('po-widget-header');
     let isDragging = false;
@@ -1653,6 +1725,22 @@
         toggleLShapeChartScanner();
       });
     }
+
+    ['30s', '1m', '5m'].forEach((tfKey) => {
+      const tfBtn = document.getElementById('po-tf-' + tfKey);
+      if (tfBtn) {
+        tfBtn.addEventListener('click', () => {
+          manualOverlayTimeframe = tfKey;
+          activeTimeframe = tfKey;
+          safeStorageGet(['botSettings'], (res) => {
+            const nextSettings = Object.assign({}, res.botSettings || {}, { expiryTime: tfKey });
+            safeStorageSet({ botSettings: nextSettings });
+          });
+          refreshOverlayTimerDisplay();
+          scanMarketAndComputeSignal(true);
+        });
+      }
+    });
 
     ['1', '2', '3'].forEach((stepNum) => {
       const btn = document.getElementById('po-m-step-' + stepNum);
@@ -1828,7 +1916,7 @@
         '<div style="background: rgba(15,23,42,0.9); border: 1px solid ' + (isCall ? 'rgba(16,185,129,0.5)' : 'rgba(244,63,94,0.5)') + '; border-radius: 12px; padding: 12px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;">' +
           '<div>' +
             '<div style="font-size: 15px; font-weight: 900; font-family: monospace;">' + activePair + '</div>' +
-            '<div style="font-size: 11px; color: ' + (isCall ? '#34d399' : '#fb7185') + '; font-weight: 800; margin-top: 2px;">' + (isCall ? '▲ CALL / HIGHER (1M)' : '▼ PUT / LOWER (1M)') + '</div>' +
+            '<div style="font-size: 11px; color: ' + (isCall ? '#34d399' : '#fb7185') + '; font-weight: 800; margin-top: 2px;">' + (isCall ? '▲ CALL / HIGHER (' + getEffectiveTimeframe().toUpperCase() + ')' : '▼ PUT / LOWER (' + getEffectiveTimeframe().toUpperCase() + ')') + '</div>' +
           '</div>' +
           '<div style="font-size: 20px; font-weight: 900; color: #34d399; font-family: monospace;">' + conf + '%</div>' +
         '</div>' +
@@ -1862,6 +1950,42 @@
     });
   }
 
+  function refreshOverlayTimerDisplay() {
+    const tf = getEffectiveTimeframe();
+    const totalSec = getTimeframeDurationSec(tf);
+    const remSec = getCandleRemainingSeconds();
+    const mins = Math.floor(remSec / 60);
+    const secs = remSec % 60;
+    const formatted = (mins < 10 ? '0' + mins : String(mins)) + ':' + (secs < 10 ? '0' + secs : String(secs));
+
+    const timerLabel = document.getElementById('po-candle-timer-label');
+    const timerVal = document.getElementById('po-candle-timer-val');
+    const timerBar = document.getElementById('po-candle-timer-bar');
+    const nextBarLabel = document.getElementById('po-next-bar-label');
+
+    if (timerLabel) timerLabel.textContent = '⏰ CANDLE (' + tf + '):';
+    if (timerVal) timerVal.textContent = formatted;
+    if (nextBarLabel) nextBarLabel.textContent = '⚡ NEXT BAR (' + tf + '): ' + formatted;
+    if (timerBar) {
+      timerBar.style.width = Math.min(100, Math.max(0, Math.round((remSec / totalSec) * 100))) + '%';
+    }
+
+    ['30s', '1m', '5m'].forEach((k) => {
+      const btn = document.getElementById('po-tf-' + k);
+      if (btn) {
+        if (k === tf) {
+          btn.style.background = '#06b6d4';
+          btn.style.borderColor = '#22d3ee';
+          btn.style.color = '#020617';
+        } else {
+          btn.style.background = '#020617';
+          btn.style.borderColor = 'rgba(255,255,255,0.12)';
+          btn.style.color = '#94a3b8';
+        }
+      }
+    });
+  }
+
   // Unified 1-second candle timer, active pair sync, and SPA overlay watchdog
   setInterval(() => {
     // 1. Keep overlay mounted if on Pocket Option (handles SPA login -> /cabinet/ transitions)
@@ -1876,20 +2000,9 @@
     const pairEl = document.getElementById('po-detected-pair');
     if (pairEl && activePair) pairEl.textContent = activePair;
 
-    // 3. Update 1-minute candle countdown & auto-scan on new candle
-    const remSec = getCandleRemainingSeconds();
+    // 3. Update active timeframe (30s, 1m, 5m) candle countdown & Next Bar progress
+    refreshOverlayTimerDisplay();
     const activeBlock = getActiveCandleBlockId();
-    const timerVal = document.getElementById('po-candle-timer-val');
-    const timerBar = document.getElementById('po-candle-timer-bar');
-
-    if (timerVal) {
-      const mins = Math.floor(remSec / 60);
-      const secs = remSec % 60;
-      timerVal.textContent = (mins < 10 ? '0' + mins : mins) + ':' + (secs < 10 ? '0' + secs : secs);
-    }
-    if (timerBar) {
-      timerBar.style.width = Math.round((remSec / 60) * 100) + '%';
-    }
 
     if (currentLockedCandleBlock !== activeBlock && !isTradeCurrentlyActive && botRunning) {
       scanMarketAndComputeSignal(false);
@@ -1964,6 +2077,17 @@
         }
         if (msg.type === 'PO_THEME_UPDATE') {
           applyOverlayTheme(msg.theme || 'dark');
+          sendResponse({ success: true });
+          return false;
+        }
+        if (msg.type === 'PO_TIMEFRAME_UPDATE') {
+          const nextTf = normalizeTimeframeCode(msg.expiryTime);
+          if (nextTf) {
+            manualOverlayTimeframe = nextTf;
+            activeTimeframe = nextTf;
+            refreshOverlayTimerDisplay();
+            scanMarketAndComputeSignal(true);
+          }
           sendResponse({ success: true });
           return false;
         }

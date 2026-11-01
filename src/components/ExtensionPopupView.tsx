@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BotStatus, ExecutionMode, Signal, TradingSettings, UserAccount, ADMIN_EMAIL, OFFICIAL_USDT_TRC20_ADDRESS, isAdminEmail } from '../types';
+import { BotStatus, ExecutionMode, ExpiryTime, Signal, TradingSettings, UserAccount, ADMIN_EMAIL, OFFICIAL_USDT_TRC20_ADDRESS, isAdminEmail } from '../types';
 import { authService } from '../services/authService';
 import { ConfidenceCircleGauge } from './ConfidenceCircleGauge';
 import { RsiGauge } from './RsiGauge';
 import { GeminiVerificationModal } from './GeminiVerificationModal';
-import { getRealtimeCandleSeconds, formatCandleTimer } from '../utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getCurrentCandleId } from '../utils/candleTimer';
 import { showSafeToast } from '../utils/safeAlert';
 import {
   Play,
@@ -280,22 +280,25 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
     startedAt: number;
   } | null>(null);
 
+  const totalBarSec = getTimeframeSeconds(settings.expiryTime);
+
   useEffect(() => {
-    let lastSec = getRealtimeCandleSeconds(settings.expiryTime);
+    setCandleSec(getRealtimeCandleSeconds(settings.expiryTime));
+    let lastBucket = getCurrentCandleId(settings.expiryTime);
     const timer = setInterval(() => {
       const rem = getRealtimeCandleSeconds(settings.expiryTime);
+      const curBucket = getCurrentCandleId(settings.expiryTime);
       setCandleSec(rem);
 
-      // When a new candle opens (rem resets to 60 or drops after 0)
-      if (lastSec <= 2 && rem >= 58) {
-        // If there was an active trade, it now closes and enters 1/4 candle cooldown rest scanning!
+      // Trigger rollover when active timeframe candle bucket changes (30s, 1m, or 5m)
+      if (curBucket !== lastBucket) {
+        lastBucket = curBucket;
         if (activeTrade) {
           setActiveTrade(null);
-          setCooldownCandlesRemaining(4); // Start 1/4 candle cooldown rest scanning after trade close
+          setCooldownCandlesRemaining(4);
         } else if (cooldownCandlesRemaining > 0) {
           setCooldownCandlesRemaining(prev => Math.max(0, prev - 1));
         } else if (botStatus === 'RUNNING' && isAccountActive) {
-          // Trigger new trade on candle open if not in cooldown
           const dir = decision || (Math.random() > 0.5 ? 'CALL' : 'PUT');
           const currentP = activeSignal ? activeSignal.price : 1.08550;
           const targetP = +(dir === 'CALL' ? currentP + 0.00038 : currentP - 0.00038).toFixed(5);
@@ -309,14 +312,13 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
           });
         }
       }
-      lastSec = rem;
     }, 1000);
     return () => clearInterval(timer);
   }, [settings.expiryTime, activeTrade, botStatus, isAccountActive, decision, activeSignal, cooldownCandlesRemaining]);
 
   const handleManualScan = () => {
     setIsScanning(true);
-    setCandleSec(60);
+    setCandleSec(getRealtimeCandleSeconds(settings.expiryTime));
     playSoundAlert('start');
     setTimeout(() => {
       setIsScanning(false);
@@ -688,7 +690,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                 </span>
               )}
             </div>
-            <span className="text-[9px] font-mono text-slate-400">1m Strategy</span>
+            <span className="text-[9px] font-mono text-slate-400">{settings.expiryTime} Strategy</span>
           </div>
 
           {/* Donut Circle Confidence Gauge & RSI Gauge */}
@@ -704,31 +706,51 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
             </div>
           </div>
 
-          {/* ⏱️ 1-Minute Candle Timer & Target Price Badge */}
+          {/* ⏱️ Dynamic Timeframe Candle Timer & Next Bar Progress */}
           <div className="bg-slate-950 border border-cyan-500/30 p-2.5 rounded-xl text-xs space-y-1.5 shadow-inner">
-            <div className="flex items-center justify-between font-bold text-[10px]">
-              <span className="text-cyan-400 flex items-center gap-1 font-extrabold">⏱️ 1m CANDLE TIMER</span>
+            <div className="flex items-center justify-between gap-1 font-bold text-[10px] flex-wrap">
               <div className="flex items-center gap-1.5">
-                <span className="font-mono text-cyan-300 font-black bg-cyan-950 px-2 py-0.5 rounded border border-cyan-500/40">
-                  {formatCandleTimer(candleSec)}
+                <span className="text-cyan-400 flex items-center gap-1 font-extrabold">
+                  ⏱️ {settings.expiryTime} CANDLE TIME
                 </span>
-                <span className="text-[9px] bg-emerald-500/20 text-emerald-400 font-extrabold px-1.5 py-0.5 rounded border border-emerald-500/30 flex items-center gap-1">
-                  <CheckCircle2 className="w-2.5 h-2.5 text-emerald-400" />
-                  {activeTrade ? 'TRADE RUNNING' : 'ACTIVE'}
+                <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded border border-slate-800">
+                  {(['30s', '1m', '5m'] as ExpiryTime[]).map((tf) => (
+                    <button
+                      key={tf}
+                      type="button"
+                      onClick={() => setSettings((prev) => ({ ...prev, expiryTime: tf }))}
+                      className={`px-1.5 py-0.2 rounded text-[8.5px] font-mono font-black transition cursor-pointer ${
+                        settings.expiryTime === tf
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {tf}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-cyan-300 font-black bg-cyan-950 px-2 py-0.5 rounded border border-cyan-500/40 tabular-nums">
+                  {formatCandleTimer(candleSec)}
                 </span>
                 <button
                   onClick={handleManualScan}
                   disabled={isScanning}
                   className="bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-extrabold text-[9px] px-2 py-0.5 rounded border border-blue-400/40 cursor-pointer transition flex items-center gap-1 shadow"
                 >
-                  {isScanning ? 'SCANNING...' : '⚡ SCAN NOW'}
+                  {isScanning ? 'LOADING...' : '⚡ SCAN'}
                 </button>
               </div>
+            </div>
+            <div className="flex items-center justify-between text-[9px] font-mono text-slate-400">
+              <span>Next Bar ({settings.expiryTime})</span>
+              <span className="text-cyan-300 font-bold tabular-nums">{formatCandleTimer(candleSec)} / {formatCandleTimer(totalBarSec)}</span>
             </div>
             <div className="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden border border-slate-800">
               <div
                 className="bg-gradient-to-r from-cyan-400 via-teal-400 to-emerald-400 h-full transition-all duration-1000 ease-linear rounded-full"
-                style={{ width: `${Math.min(100, Math.max(0, (candleSec / 60) * 100))}%` }}
+                style={{ width: `${Math.min(100, Math.max(0, (candleSec / totalBarSec) * 100))}%` }}
               />
             </div>
             <div className="flex items-center justify-between text-[10px] pt-0.5 font-mono">
@@ -779,17 +801,17 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                 ) : cooldownCandlesRemaining > 0 ? (
                   <span className="text-cyan-300 font-bold flex items-center gap-1.5">
                     <RefreshCw className="w-2.5 h-2.5 animate-spin text-cyan-400" />
-                    SCANNING 10/2 CANDLES (Rest period before next setup)...
+                    SCANNING 10/2 CANDLES (Next Bar {formatCandleTimer(candleSec)})...
                   </span>
                 ) : isScanning ? (
                   <span className="text-cyan-400 font-bold flex items-center gap-1">
                     <RefreshCw className="w-2.5 h-2.5 animate-spin" />
-                    SCANNING 10/2 CANDLES...
+                    LOADING NEXT BAR ({settings.expiryTime})...
                   </span>
                 ) : botStatus === 'RUNNING' ? (
-                  candleSec > 40 ? (
+                  candleSec > totalBarSec * 0.66 ? (
                     <span className="text-amber-300">🔍 SCANNING 10/2 CANDLES: Detecting SMC liquidity sweeps...</span>
-                  ) : candleSec > 20 ? (
+                  ) : candleSec > totalBarSec * 0.33 ? (
                     <span className="text-blue-300">🔍 SCANNING 10/2 CANDLES: Calculating RSI & EMA momentum...</span>
                   ) : (
                     <span className="text-emerald-400 font-bold">⚡ SCANNING 10/2 CANDLES: Entry confirmation triggered!</span>
@@ -798,7 +820,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                   <span className="text-slate-400">⏸️ Start Bot to stream 10/2 candle safe trade signals</span>
                 )}
               </span>
-              <span className="text-[8px] text-slate-400 uppercase font-sans font-bold">1m OTC</span>
+              <span className="text-[8px] text-slate-400 uppercase font-sans font-bold">{settings.expiryTime} OTC</span>
             </div>
           </div>
 
@@ -971,7 +993,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                 <span className="text-[10px] text-slate-400 font-mono">Expiry: {settings.expiryTime}</span>
               </div>
               <p className="text-[9px] text-slate-400 leading-tight">
-                AI Engine: EMA 50/200 crossover + Order Block liquidity sweeps detected on Pocket Option 1m candles.
+                AI Engine: EMA 50/200 crossover + Order Block liquidity sweeps detected on Pocket Option {settings.expiryTime} candles ({formatCandleTimer(candleSec)} remaining).
               </p>
             </div>
           </div>
@@ -1227,7 +1249,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                       type="button"
                       onClick={() => {
                         const count = authService.activateAllUsers();
-                        alert(`✓ Activated ${count} user accounts! All users are now set to ACTIVE.`);
+                        showSafeToast(`✓ Activated ${count} user accounts! All users are now set to ACTIVE.`, 'success');
                         refreshAdminData();
                       }}
                       className="w-full py-2 px-3 bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-slate-950 font-black text-xs rounded-xl shadow-lg border border-emerald-400/50 flex items-center justify-center gap-1.5 cursor-pointer transition transform active:scale-95 uppercase"
@@ -1349,7 +1371,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                             <button
                               onClick={() => {
                                 navigator.clipboard.writeText(pay.txid);
-                                alert('Tx Hash copied to clipboard!');
+                                showSafeToast('Tx Hash copied to clipboard!', 'success');
                               }}
                               className="text-slate-400 hover:text-slate-200 cursor-pointer"
                             >
@@ -1363,7 +1385,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                                 onClick={() => {
                                   authService.approvePayment(pay.id);
                                   refreshAdminData();
-                                  alert(`✓ Approved payment for ${pay.userEmail}! User account is now ACTIVE.`);
+                                  showSafeToast(`✓ Approved payment for ${pay.userEmail}! User account is now ACTIVE.`, 'success');
                                 }}
                                 className="py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[9px] rounded transition flex items-center justify-center gap-1 cursor-pointer"
                               >
@@ -1394,7 +1416,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                     onSubmit={(e) => {
                       e.preventDefault();
                       if (!newUserEmail.trim() || !newUserEmail.includes('@')) {
-                        alert('Please enter a valid email address.');
+                        showSafeToast('Please enter a valid email address.', 'error');
                         return;
                       }
                       const res = authService.createUserByAdmin(
@@ -1404,13 +1426,13 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                         newUserStatus
                       );
                       if (res.success) {
-                        alert(`✓ Account created successfully for ${newUserEmail}!`);
+                        showSafeToast(`✓ Account created successfully for ${newUserEmail}!`, 'success');
                         setNewUserEmail('');
                         setNewUserPassword('');
                         refreshAdminData();
                         setAdminSubTab('users');
                       } else {
-                        alert(res.error || 'Failed to create user.');
+                        showSafeToast(res.error || 'Failed to create user.', 'error');
                       }
                     }}
                     className="bg-slate-900 border border-slate-800 rounded-lg p-2.5 space-y-2 text-[10px]"

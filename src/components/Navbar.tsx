@@ -111,13 +111,24 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* Compact Logo + 3-Line Span Menu (Login/Account, Payment, Mode inside) */}
       {/* ===================================================================== */}
       <div className="flex min-[1050px]:hidden items-center justify-between gap-2 w-full max-w-full">
-        {/* Left: Compact Brand Logo */}
+        {/* Left: Compact Brand Logo (Creator-safe Studio emblem on Mobile Studio tab) */}
         <button
           type="button"
           onClick={() => handleTabClick('split')}
           className="flex items-center shrink-0 cursor-pointer text-left focus:outline-none"
         >
-          <IQBotLogo size="sm" showSubtitle={false} />
+          {activeTab === 'mobilebot' ? (
+            <div className="flex items-center gap-2 select-none">
+              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center text-white font-black text-xs shadow-sm">
+                iQ
+              </div>
+              <span className="text-base font-black tracking-tight text-slate-100">
+                iQ <span className="text-sky-400">studio</span>
+              </span>
+            </div>
+          ) : (
+            <IQBotLogo size="sm" showSubtitle={false} />
+          )}
         </button>
 
         {/* Right: 3-Line Span Hamburger Button (span sadex xariijin ah) */}
@@ -518,7 +529,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* Telegram Alert / Notification Button */}
           <button
             onClick={onOpenTelegramModal}
-            title="Configure Sound & Telegram Alerts"
+            title="Configure Telegram Alerts"
             className="flex items-center gap-1 p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition shrink-0"
           >
             <Bell className="w-4 h-4 text-amber-400" />

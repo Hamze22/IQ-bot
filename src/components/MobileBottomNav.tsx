@@ -30,7 +30,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     },
     {
       id: 'mobilebot',
-      label: 'Mobile Bot',
+      label: 'Mobile AI',
       icon: Smartphone,
       isActive: activeTab === 'mobilebot',
     },
