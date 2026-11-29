@@ -217,7 +217,7 @@ export const LiveChart: React.FC<LiveChartProps> = ({
             ))}
           </div>
 
-          {/* L-Shape Candle Selector Button */}
+          {/* L-Shape 10-Candle Scanner Toggle */}
           <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
             <button
               onClick={() => setLShapeActive(!lShapeActive)}
@@ -226,19 +226,10 @@ export const LiveChart: React.FC<LiveChartProps> = ({
                   ? 'bg-cyan-500/20 border border-cyan-500/50 text-cyan-300 shadow-sm'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
-              title="Toggle L-Shape Pattern Candle Selector"
+              title="Toggle 10-Candle L-Shape Scanner"
             >
-              <span>📐 L-Shape: {lShapeActive ? `${lShapeCandleCount}C` : 'OFF'}</span>
+              <span>📐 L-Shape: {lShapeActive ? '10C' : 'OFF'}</span>
             </button>
-            {lShapeActive && (
-              <button
-                onClick={() => setLShapeCandleCount((prev) => (prev >= 4 ? 2 : prev + 1))}
-                className="px-1.5 py-0.5 text-[10px] font-mono font-black bg-slate-900 hover:bg-slate-800 text-cyan-400 border border-cyan-500/30 rounded transition cursor-pointer"
-                title="Change candle count (2 to 4 candles)"
-              >
-                +{lShapeCandleCount}C
-              </button>
-            )}
           </div>
 
           <button
@@ -670,7 +661,7 @@ export const LiveChart: React.FC<LiveChartProps> = ({
                   strokeWidth="3"
                   paintOrder="stroke"
                 >
-                  SCANNING 10/2 CANDLES
+                  SCANNING
                 </text>
               </g>
             );

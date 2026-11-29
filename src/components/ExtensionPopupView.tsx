@@ -1,11 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BotStatus, ExecutionMode, ExpiryTime, Signal, TradingSettings, UserAccount, ADMIN_EMAIL, OFFICIAL_USDT_TRC20_ADDRESS, isAdminEmail } from '../types';
 import { authService } from '../services/authService';
 import { ConfidenceCircleGauge } from './ConfidenceCircleGauge';
 import { RsiGauge } from './RsiGauge';
 import { GeminiVerificationModal } from './GeminiVerificationModal';
-import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getCurrentCandleId } from '../utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getCurrentCandleId, getLoadingRangeSeconds, pickLoadingDurationSeconds } from '../utils/candleTimer';
 import { showSafeToast } from '../utils/safeAlert';
 import {
   Play,
@@ -270,6 +270,9 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
   };
   const [candleSec, setCandleSec] = useState<number>(() => getRealtimeCandleSeconds(settings.expiryTime));
   const [isScanning, setIsScanning] = useState<boolean>(false);
+  const [loadingSecondsLeft, setLoadingSecondsLeft] = useState<number>(0);
+  const [loadingTotalSec, setLoadingTotalSec] = useState<number>(() => getLoadingRangeSeconds(settings.expiryTime).maxSec);
+  const loadingEndAtRef = useRef<number | null>(null);
 
   const [activeTrade, setActiveTrade] = useState<{
     direction: 'CALL' | 'PUT';
@@ -281,6 +284,16 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
   } | null>(null);
 
   const totalBarSec = getTimeframeSeconds(settings.expiryTime);
+  const loadingRange = getLoadingRangeSeconds(settings.expiryTime);
+
+  const startCalibratedLoading = (targetTf: ExpiryTime = settings.expiryTime) => {
+    const dur = pickLoadingDurationSeconds(targetTf);
+    loadingEndAtRef.current = Date.now() + dur * 1000;
+    setLoadingTotalSec(dur);
+    setLoadingSecondsLeft(dur);
+    setCooldownCandlesRemaining(1);
+    setIsScanning(true);
+  };
 
   useEffect(() => {
     setCandleSec(getRealtimeCandleSeconds(settings.expiryTime));
@@ -290,15 +303,23 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
       const curBucket = getCurrentCandleId(settings.expiryTime);
       setCandleSec(rem);
 
+      if (loadingEndAtRef.current !== null) {
+        const remLoad = Math.max(0, Math.ceil((loadingEndAtRef.current - Date.now()) / 1000));
+        setLoadingSecondsLeft(remLoad);
+        if (remLoad <= 0) {
+          loadingEndAtRef.current = null;
+          setCooldownCandlesRemaining(0);
+          setIsScanning(false);
+        }
+      }
+
       // Trigger rollover when active timeframe candle bucket changes (30s, 1m, or 5m)
       if (curBucket !== lastBucket) {
         lastBucket = curBucket;
         if (activeTrade) {
           setActiveTrade(null);
-          setCooldownCandlesRemaining(4);
-        } else if (cooldownCandlesRemaining > 0) {
-          setCooldownCandlesRemaining(prev => Math.max(0, prev - 1));
-        } else if (botStatus === 'RUNNING' && isAccountActive) {
+          startCalibratedLoading(settings.expiryTime);
+        } else if (loadingEndAtRef.current === null && botStatus === 'RUNNING' && isAccountActive) {
           const dir = decision || (Math.random() > 0.5 ? 'CALL' : 'PUT');
           const currentP = activeSignal ? activeSignal.price : 1.08550;
           const targetP = +(dir === 'CALL' ? currentP + 0.00038 : currentP - 0.00038).toFixed(5);
@@ -312,17 +333,15 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
           });
         }
       }
-    }, 1000);
+    }, 250);
     return () => clearInterval(timer);
-  }, [settings.expiryTime, activeTrade, botStatus, isAccountActive, decision, activeSignal, cooldownCandlesRemaining]);
+  }, [settings.expiryTime, activeTrade, botStatus, isAccountActive, decision, activeSignal]);
 
-  const handleManualScan = () => {
-    setIsScanning(true);
-    setCandleSec(getRealtimeCandleSeconds(settings.expiryTime));
+  const handleManualScan = (overrideTf?: ExpiryTime) => {
+    const tf = overrideTf || settings.expiryTime;
+    setCandleSec(getRealtimeCandleSeconds(tf));
+    startCalibratedLoading(tf);
     playSoundAlert('start');
-    setTimeout(() => {
-      setIsScanning(false);
-    }, 1000);
   };
 
   const handleTradeWithCooldown = (dir: 'CALL' | 'PUT') => {
@@ -344,6 +363,9 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
       amount: 25,
       startedAt: Date.now()
     });
+    loadingEndAtRef.current = null;
+    setLoadingSecondsLeft(0);
+    setIsScanning(false);
     setCooldownCandlesRemaining(0); // Reset cooldown while actively in trade
     playSoundAlert('start');
   };
@@ -555,6 +577,27 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
               </div>
             )}
 
+            {/* Auto-Sync Live Screen Balance Card */}
+            <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl px-3 py-2 flex items-center justify-between shadow-inner">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[8px] font-mono font-black px-1.5 py-0.5 rounded border uppercase shrink-0 bg-cyan-500/20 text-cyan-300 border-cyan-500/30">
+                  BALANCE
+                </span>
+                <div className="min-w-0">
+                  <span className="text-[8px] text-slate-400 font-bold uppercase tracking-wider block leading-none">
+                    Auto-Sync Balance
+                  </span>
+                  <span className="text-sm font-mono font-black text-emerald-400 leading-tight block mt-0.5 tabular-nums">
+                    ${balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 text-[8px] font-mono font-black text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                LIVE SYNC
+              </span>
+            </div>
+
             {/* Bot Status Card */}
             <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 flex items-center justify-between shadow-lg">
           <div>
@@ -718,7 +761,10 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                     <button
                       key={tf}
                       type="button"
-                      onClick={() => setSettings((prev) => ({ ...prev, expiryTime: tf }))}
+                      onClick={() => {
+                        setSettings((prev) => ({ ...prev, expiryTime: tf }));
+                        handleManualScan(tf);
+                      }}
                       className={`px-1.5 py-0.2 rounded text-[8.5px] font-mono font-black transition cursor-pointer ${
                         settings.expiryTime === tf
                           ? 'bg-cyan-500 text-slate-950'
@@ -735,22 +781,39 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                   {formatCandleTimer(candleSec)}
                 </span>
                 <button
-                  onClick={handleManualScan}
+                  onClick={() => handleManualScan()}
                   disabled={isScanning}
-                  className="bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-extrabold text-[9px] px-2 py-0.5 rounded border border-blue-400/40 cursor-pointer transition flex items-center gap-1 shadow"
+                  className="bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-extrabold text-[9px] px-2 py-0.5 rounded border border-blue-400/40 cursor-pointer transition flex items-center gap-1 shadow tabular-nums"
                 >
-                  {isScanning ? 'LOADING...' : '⚡ SCAN'}
+                  {isScanning ? `LOADING ${formatCandleTimer(loadingSecondsLeft)}` : '⚡ SCAN'}
                 </button>
               </div>
             </div>
-            <div className="flex items-center justify-between text-[9px] font-mono text-slate-400">
-              <span>Next Bar ({settings.expiryTime})</span>
-              <span className="text-cyan-300 font-bold tabular-nums">{formatCandleTimer(candleSec)} / {formatCandleTimer(totalBarSec)}</span>
+            <div className="flex items-center justify-between text-[9px] font-mono text-slate-400 tabular-nums">
+              <span>
+                Loading ({settings.expiryTime}):{' '}
+                <strong className="text-cyan-300">
+                  {isScanning ? formatCandleTimer(loadingSecondsLeft) : loadingRange.label}
+                </strong>
+              </span>
+              <span className="text-cyan-300 font-bold">
+                Candle {formatCandleTimer(candleSec)} / {formatCandleTimer(totalBarSec)}
+              </span>
             </div>
             <div className="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden border border-slate-800">
               <div
-                className="bg-gradient-to-r from-cyan-400 via-teal-400 to-emerald-400 h-full transition-all duration-1000 ease-linear rounded-full"
-                style={{ width: `${Math.min(100, Math.max(0, (candleSec / totalBarSec) * 100))}%` }}
+                className="bg-gradient-to-r from-cyan-400 via-teal-400 to-emerald-400 h-full transition-all duration-300 ease-linear rounded-full"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.max(
+                      0,
+                      isScanning && loadingTotalSec > 0
+                        ? (loadingSecondsLeft / loadingTotalSec) * 100
+                        : (candleSec / totalBarSec) * 100
+                    )
+                  )}%`,
+                }}
               />
             </div>
             <div className="flex items-center justify-between text-[10px] pt-0.5 font-mono">
@@ -775,18 +838,18 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                   {activeTrade
                     ? `⚡ ACTIVE TRADE IN PROGRESS (${activeTrade.direction})`
                     : cooldownCandlesRemaining > 0 
-                      ? 'SCANNING 10/2 CANDLES'
-                      : botStatus === 'RUNNING' ? 'SCANNING 10/2 CANDLES' : 'SCANNER STANDBY'}
+                      ? 'SCANNING'
+                      : botStatus === 'RUNNING' ? 'SCANNING' : 'SCANNER STANDBY'}
                 </span>
               </div>
               <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
                 {activeTrade 
                   ? 'Trade Locked'
                   : cooldownCandlesRemaining > 0
-                    ? 'L-Shape 10/2'
+                    ? 'L-Shape 10C'
                     : botStatus === 'RUNNING' 
-                      ? 'L-Shape 10/2 Sync'
-                      : '10/2 Filter'}
+                      ? 'L-Shape Sync'
+                      : '10-Candle Filter'}
               </span>
             </div>
 
@@ -798,26 +861,21 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                     <CheckCircle2 className="w-2.5 h-2.5 text-emerald-400" />
                     Executing live {activeTrade.direction} position ({activeTrade.confidence}% Confidence)
                   </span>
-                ) : cooldownCandlesRemaining > 0 ? (
-                  <span className="text-cyan-300 font-bold flex items-center gap-1.5">
+                ) : cooldownCandlesRemaining > 0 || isScanning ? (
+                  <span className="text-cyan-300 font-bold flex items-center gap-1.5 tabular-nums">
                     <RefreshCw className="w-2.5 h-2.5 animate-spin text-cyan-400" />
-                    SCANNING 10/2 CANDLES (Next Bar {formatCandleTimer(candleSec)})...
-                  </span>
-                ) : isScanning ? (
-                  <span className="text-cyan-400 font-bold flex items-center gap-1">
-                    <RefreshCw className="w-2.5 h-2.5 animate-spin" />
-                    LOADING NEXT BAR ({settings.expiryTime})...
+                    LOADING ({settings.expiryTime}) · {formatCandleTimer(loadingSecondsLeft)} (Range {loadingRange.label})
                   </span>
                 ) : botStatus === 'RUNNING' ? (
                   candleSec > totalBarSec * 0.66 ? (
-                    <span className="text-amber-300">🔍 SCANNING 10/2 CANDLES: Detecting SMC liquidity sweeps...</span>
+                    <span className="text-amber-300">🔍 SCANNING: Detecting SMC liquidity sweeps ({settings.expiryTime})...</span>
                   ) : candleSec > totalBarSec * 0.33 ? (
-                    <span className="text-blue-300">🔍 SCANNING 10/2 CANDLES: Calculating RSI & EMA momentum...</span>
+                    <span className="text-blue-300">🔍 SCANNING: Calculating {settings.expiryTime} RSI & EMA momentum...</span>
                   ) : (
-                    <span className="text-emerald-400 font-bold">⚡ SCANNING 10/2 CANDLES: Entry confirmation triggered!</span>
+                    <span className="text-emerald-400 font-bold">⚡ SCANNING: {settings.expiryTime} Entry confirmation triggered!</span>
                   )
                 ) : (
-                  <span className="text-slate-400">⏸️ Start Bot to stream 10/2 candle safe trade signals</span>
+                  <span className="text-slate-400">⏸️ Start Bot to stream 10-candle safe trade signals</span>
                 )}
               </span>
               <span className="text-[8px] text-slate-400 uppercase font-sans font-bold">{settings.expiryTime} OTC</span>
@@ -973,11 +1031,11 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                 <span className="text-xs font-black uppercase text-slate-100">LIVE AI SIGNALS STREAM</span>
               </div>
               <button
-                onClick={handleManualScan}
+                onClick={() => handleManualScan()}
                 disabled={isScanning}
-                className="px-2 py-0.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-[9px] rounded border border-blue-400/40 cursor-pointer"
+                className="px-2 py-0.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-[9px] rounded border border-blue-400/40 cursor-pointer tabular-nums"
               >
-                {isScanning ? 'SCANNING...' : '⚡ SCAN AGAIN'}
+                {isScanning ? `LOADING ${formatCandleTimer(loadingSecondsLeft)}` : '⚡ SCAN AGAIN'}
               </button>
             </div>
 
@@ -1064,7 +1122,11 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                 <label className="text-slate-400 font-semibold block mb-0.5">Expiry Time</label>
                 <select
                   value={settings.expiryTime}
-                  onChange={(e) => setSettings({ ...settings, expiryTime: e.target.value as any })}
+                  onChange={(e) => {
+                    const nextTf = e.target.value as ExpiryTime;
+                    setSettings({ ...settings, expiryTime: nextTf });
+                    handleManualScan(nextTf);
+                  }}
                   className="w-full bg-slate-950 border border-slate-800 rounded p-1.5 font-mono text-cyan-400 font-bold"
                 >
                   <option value="30s">30 Seconds</option>

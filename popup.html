@@ -101,6 +101,20 @@
         </div>
       </section>
 
+      <!-- Auto-Sync Live Screen Balance Card -->
+      <section class="bg-slate-900/90 border border-emerald-500/30 rounded-xl px-2.5 py-2 flex items-center justify-between text-xs shadow-inner">
+        <div class="flex items-center gap-2 min-w-0">
+          <span id="popupAccountTypeBadge" class="text-[8px] font-mono font-black px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 uppercase shrink-0">BALANCE</span>
+          <div class="min-w-0">
+            <span class="text-[8px] text-slate-400 font-bold uppercase tracking-wider block leading-none">Auto-Sync Balance</span>
+            <span id="popupAccountBalanceText" class="text-sm font-mono font-black text-emerald-400 leading-tight block mt-0.5">$0.00</span>
+          </div>
+        </div>
+        <button id="syncBalanceBtn" title="Sync exact balance visible on Pocket Option screen" class="text-[9px] bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 px-2 py-1 rounded-lg font-bold cursor-pointer transition shrink-0">
+          🔄 Sync
+        </button>
+      </section>
+
       <!-- 🔒 SIGNAL LOCKED CARD (Shown only when user is PENDING / UNPAID) -->
       <div id="signalLockedOverlay" class="hidden bg-gradient-to-b from-blue-950/80 via-slate-900 to-indigo-950/90 border-2 border-amber-500/40 rounded-2xl p-3 text-center space-y-2 shadow-2xl">
         <div class="w-8 h-8 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center mx-auto text-base">
@@ -236,29 +250,29 @@
               <div id="candleTimerProgressBar" class="bg-gradient-to-r from-cyan-400 to-emerald-400 h-full transition-all duration-1000 ease-linear rounded-full" style="width: 100%"></div>
             </div>
             <div class="flex items-center justify-between text-[9px] pt-0.5 font-mono">
-              <span class="text-slate-400 font-sans font-semibold">Target Close Price:</span>
+              <span class="text-slate-400 font-sans font-semibold">Binary Mode:</span>
               <span id="targetPriceBadge" class="font-bold text-emerald-400">
-                1.08588 (+3.8 pips)
+                FIXED EXPIRY
               </span>
             </div>
           </div>
 
-          <!-- 🔍 L-Shape 10/2 Candle Scanning Radar Banner -->
+          <!-- 🔍 L-Shape 10-Candle Scanning Radar Banner -->
           <div class="bg-slate-950/90 border border-blue-500/30 rounded-xl p-2 space-y-1.5 shadow-inner">
             <div class="flex items-center justify-between text-[10px]">
               <div class="flex items-center gap-1.5">
                 <span class="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
-                <span class="font-extrabold text-cyan-300">SCANNING 10/2 CANDLES</span>
+                <span class="font-extrabold text-cyan-300">SCANNING</span>
               </div>
               <span id="candleStepPill" class="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                L-Shape 10/2 Sync
+                L-Shape Sync
               </span>
             </div>
 
             <!-- Dynamic Scanning Message -->
             <div class="flex items-center justify-between bg-slate-900/80 px-2 py-1 rounded-lg border border-slate-800 text-[9px] font-mono">
               <span id="scanningMessageText" class="text-amber-300 flex items-center gap-1">
-                🔍 SCANNING 10/2 CANDLES: SMC Price Action & Support
+                🔍 SCANNING: SMC Price Action & Support
               </span>
               <span id="scanningTfBadge" class="text-[8px] text-slate-400 uppercase font-sans font-bold">1m OTC</span>
             </div>

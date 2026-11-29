@@ -14,13 +14,13 @@ import utilsJsRaw from '../../utils.js?raw';
 export const EXTENSION_FILES: ExtensionFile[] = [
   {
     name: 'manifest.json',
-    description: 'Chrome Extension Manifest V3 configuration (v3.4.0)',
+    description: 'Chrome Extension Manifest V3 configuration (v3.7.0)',
     type: 'json',
     content: manifestJsonRaw,
   },
   {
     name: 'content.css',
-    description: 'Pocket Option Web page overlay styles & zero-lag full-viewport dynamic L-Shape 10/2 scanner layer',
+    description: 'Pocket Option Web page overlay styles & zero-lag full-viewport dynamic 10-candle L-Shape scanner layer',
     type: 'css',
     content: contentCssRaw,
   },
@@ -56,7 +56,7 @@ export const EXTENSION_FILES: ExtensionFile[] = [
   },
   {
     name: 'strategy.js',
-    description: '1-Minute High Win-Rate Binary Options Strategy Engine (Confluence Matrix)',
+    description: '30s / 1m / 5m Multi-Timeframe Quantitative Binary Options Strategy Engine',
     type: 'js',
     content: strategyJsRaw,
   },

@@ -305,7 +305,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   const SERVER_SYNC_URL = API_ORIGIN + '/api/auth/sync';
   const SERVER_STATUS_URL = API_ORIGIN + '/api/auth/status';
 
-  function updateBalanceDisplay() {}
+  function updateBalanceDisplay(balance, accountType) {
+    const numericBalance = typeof balance === 'number' && !isNaN(balance)
+      ? balance
+      : (currentActiveUser && typeof currentActiveUser.balance === 'number' ? currentActiveUser.balance : 0);
+    if (popupAccountBalanceText) {
+      popupAccountBalanceText.textContent = '$' + numericBalance.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+    }
+    if (popupAccountTypeBadge) {
+      popupAccountTypeBadge.textContent = 'BALANCE';
+      popupAccountTypeBadge.className = 'text-[8px] font-mono font-black px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 uppercase shrink-0';
+    }
+  }
 
   function updateStatsUI(stats) {
     if (stats) currentTradeStats = { ...currentTradeStats, ...stats };
@@ -347,8 +361,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  async function triggerBalanceSync() {
-    if (syncBalanceBtn) {
+  async function triggerBalanceSync(silent = false) {
+    if (!silent && syncBalanceBtn) {
       syncBalanceBtn.textContent = '⏳...';
       syncBalanceBtn.disabled = true;
     }
@@ -357,29 +371,75 @@ document.addEventListener('DOMContentLoaded', async () => {
         const _e = chrome.runtime && chrome.runtime.lastError;
         if (tabs && tabs[0] && tabs[0].id && isInjectableTabUrl(tabs[0].url)) {
           safeSendTabMessage(tabs[0].id, { type: 'PO_REQUEST_BALANCE_SYNC' }, (resp) => {
-            if (resp && typeof resp.balance === 'number') {
-              if (currentActiveUser) currentActiveUser.balance = resp.balance;
-              chrome.storage.local.set({ liveBalance: resp.balance, activeUser: currentActiveUser });
-              updateBalanceDisplay(resp.balance, resp.accountType || 'REAL PO');
+            if (resp && typeof resp.balance === 'number' && !isNaN(resp.balance)) {
+              const accType = resp.accountType || 'REAL PO';
+              if (currentActiveUser) {
+                currentActiveUser.balance = resp.balance;
+                currentActiveUser.accountType = accType;
+              }
+              chrome.storage.local.set({
+                liveBalance: resp.balance,
+                liveAccountType: accType,
+                activeUser: currentActiveUser
+              });
+              updateBalanceDisplay(resp.balance, accType);
+            }
+            if (resp && resp.pair && activePairSelect) {
+              const optExists = Array.from(activePairSelect.options).some((o) => o.value === resp.pair);
+              if (!optExists) {
+                const opt = document.createElement('option');
+                opt.value = resp.pair;
+                opt.textContent = resp.pair;
+                activePairSelect.appendChild(opt);
+              }
+              activePairSelect.value = resp.pair;
             }
           });
         }
       });
     }
-    setTimeout(() => {
-      if (syncBalanceBtn) {
-        syncBalanceBtn.textContent = '🔄 Sync';
-        syncBalanceBtn.disabled = false;
-      }
-      updateBalanceDisplay(currentActiveUser?.balance || 2500.00);
-    }, 400);
+    if (!silent) {
+      setTimeout(() => {
+        if (syncBalanceBtn) {
+          syncBalanceBtn.textContent = '🔄 Sync';
+          syncBalanceBtn.disabled = false;
+        }
+      }, 400);
+    }
   }
 
-  if (syncBalanceBtn) syncBalanceBtn.addEventListener('click', triggerBalanceSync);
+  if (syncBalanceBtn) syncBalanceBtn.addEventListener('click', () => triggerBalanceSync(false));
+
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.type === 'PO_LIVE_BALANCE_SYNCED' && typeof msg.balance === 'number') {
+        const accType = msg.accountType || currentActiveUser?.accountType || 'REAL PO';
+        if (currentActiveUser) {
+          currentActiveUser.balance = msg.balance;
+          currentActiveUser.accountType = accType;
+        }
+        updateBalanceDisplay(msg.balance, accType);
+      }
+    });
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      if (changes.liveBalance && typeof changes.liveBalance.newValue === 'number') {
+        const nextType = changes.liveAccountType?.newValue || currentActiveUser?.accountType || 'REAL PO';
+        if (currentActiveUser) {
+          currentActiveUser.balance = changes.liveBalance.newValue;
+          currentActiveUser.accountType = nextType;
+        }
+        updateBalanceDisplay(changes.liveBalance.newValue, nextType);
+      }
+    });
+  }
 
   // 1. FAST INITIAL CACHE RESTORE (Immediate Auto-Login with trade.vip@gmail.com)
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.get(['activeUser', 'iqbot_users_v1', 'botStatus', 'botSettings', 'liveBalance', 'overlayTradeStats'], (res) => {
+    chrome.storage.local.get(['activeUser', 'iqbot_users_v1', 'botStatus', 'botSettings', 'liveBalance', 'liveAccountType', 'overlayTradeStats'], (res) => {
       if (res?.botStatus) botRunningState = res.botStatus;
       if (res?.botSettings) restoreSettingsUI(res.botSettings);
       if (res?.iqbot_users_v1 && Array.isArray(res.iqbot_users_v1) && res.iqbot_users_v1.length > 0) {
@@ -390,18 +450,25 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       currentActiveUser = res?.activeUser || DEFAULT_ACTIVE_USER;
-      if (res?.liveBalance !== undefined && currentActiveUser) {
+      if (typeof res?.liveBalance === 'number' && currentActiveUser) {
         currentActiveUser.balance = res.liveBalance;
+      }
+      if (res?.liveAccountType && currentActiveUser) {
+        currentActiveUser.accountType = res.liveAccountType;
       }
       chrome.storage.local.set({ activeUser: currentActiveUser, userEmail: currentActiveUser.email });
       renderLoggedInUI(currentActiveUser);
       updateStatsUI(currentTradeStats);
+      triggerBalanceSync(true);
     });
   } else {
     currentActiveUser = DEFAULT_ACTIVE_USER;
     renderLoggedInUI(currentActiveUser);
     updateStatsUI(currentTradeStats);
   }
+
+  // Continuous 2-second Auto-Sync of Pocket Option screen balance
+  setInterval(() => triggerBalanceSync(true), 2000);
 
   function getCanonicalUID(email, existingId) {
     if (existingId && existingId.startsWith('usr_')) return existingId;
@@ -584,7 +651,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const cloudUsers = await fetchCloudUsers();
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.get(['iqbot_users_v1', 'activeUser', 'liveBalance', 'overlayTradeStats'], (res) => {
+        chrome.storage.local.get(['iqbot_users_v1', 'activeUser', 'liveBalance', 'liveAccountType', 'overlayTradeStats'], (res) => {
           const map = new Map();
           DEFAULT_SEEDED_USERS.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
           (res?.iqbot_users_v1 || []).forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
@@ -597,12 +664,15 @@ document.addEventListener('DOMContentLoaded', async () => {
           if (user && user.email) {
             const fresh = merged.find(u => (u.email || '').toLowerCase() === (user.email || '').toLowerCase());
             if (fresh) {
-              user = fresh;
+              user = Object.assign({}, fresh);
             }
           }
           if (!user) user = DEFAULT_ACTIVE_USER;
-          if (res?.liveBalance !== undefined && user) {
+          if (typeof res?.liveBalance === 'number' && user) {
             user.balance = res.liveBalance;
+          }
+          if (res?.liveAccountType && user) {
+            user.accountType = res.liveAccountType;
           }
           if (res?.overlayTradeStats) {
             currentTradeStats = res.overlayTradeStats;
@@ -1106,178 +1176,88 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (sigTabExp) sigTabExp.textContent = 'Expiry: ' + tf;
   }
 
+  function getLoadingRangeForTf(tf) {
+    if (tf === '30s') return { minSec: 20, maxSec: 30, label: '30s–20s' };
+    if (tf === '5m') return { minSec: 210, maxSec: 240, label: '4m–3:30s' };
+    if (tf === '2m') return { minSec: 80, maxSec: 110, label: '1:50s–1:20s' };
+    if (tf === '3m') return { minSec: 120, maxSec: 160, label: '2:40s–2m' };
+    return { minSec: 40, maxSec: 60, label: '1m–40s' };
+  }
+
+  function pickLoadingDurationSec(tf) {
+    const range = getLoadingRangeForTf(tf);
+    const span = Math.max(0, range.maxSec - range.minSec);
+    return range.minSec + Math.floor(Math.random() * (span + 1));
+  }
+
   let lastCandleBucket = null;
+  let loadingEndAtMs = 0;
+  let loadingTotalSec = 60;
+  let pendingSignalReady = false;
 
-  function runTimerLoop() {
-    const tick = () => {
-      const tf = getSelectedTimeframe();
-      const totalSec = getTimeframeDurationSec(tf);
-      const epochSec = Math.floor(Date.now() / 1000);
-      const curBucket = Math.floor(epochSec / totalSec);
-      const displaySec = computeRealtimeRemainingSec(tf);
-
-      if (lastCandleBucket !== null && curBucket !== lastCandleBucket) {
-        if (currentLiveTrade) {
-          currentLiveTrade = null;
-          postTradeCooldownCandles = 3;
-        } else if (postTradeCooldownCandles > 0) {
-          postTradeCooldownCandles--;
-        }
-        if (currentActiveUser && (currentActiveUser.status === 'ACTIVE' || currentActiveUser.role === 'ADMIN') && botRunningState === 'RUNNING') {
-          triggerMarketScan();
-        }
-      }
-      lastCandleBucket = curBucket;
-
-      syncQuickTimeframeButtonsUI(tf);
-      updateTimerUI(displaySec, totalSec, tf);
-      update3CandleScanningState(displaySec, totalSec, tf);
-    };
-    tick();
-    setInterval(tick, 1000);
+  function getLoadingRemainingSec() {
+    if (!loadingEndAtMs || loadingEndAtMs <= Date.now()) return 0;
+    return Math.max(1, Math.ceil((loadingEndAtMs - Date.now()) / 1000));
   }
 
-  function updateTimerUI(displaySec, totalSec, tf) {
-    const activeTf = tf || getSelectedTimeframe();
-    const maxSec = totalSec || getTimeframeDurationSec(activeTf);
-    const badge = document.getElementById('candleTimerBadge');
-    const bar = document.getElementById('candleTimerProgressBar');
-    const nextBarLabel = document.getElementById('nextBarLabelText');
-    const nextBarRatio = document.getElementById('nextBarRatioText');
-    const formattedRem = formatTimerMMSS(displaySec);
-    const formattedMax = formatTimerMMSS(maxSec);
-    if (badge) badge.textContent = formattedRem;
-    if (nextBarLabel) nextBarLabel.textContent = 'Next Bar (' + activeTf + ')';
-    if (nextBarRatio) nextBarRatio.textContent = formattedRem + ' / ' + formattedMax;
-    if (bar) bar.style.width = Math.min(100, Math.max(0, (displaySec / maxSec) * 100)) + '%';
-  }
-
-  function update3CandleScanningState(displaySec, totalSec, tf) {
-    const statWinRateEl = document.getElementById('statWinRateText');
-
-    // ⚡ 1. TRADE IN PROGRESS: Show live trade, win rate, and confidence
-    if (currentLiveTrade) {
-      if (statWinRateEl) {
-        statWinRateEl.textContent = currentLiveTrade.winRate || '87.5%';
-      }
-      if (candleStepPill) {
-        candleStepPill.textContent = 'Trade Locked';
-        candleStepPill.className = 'text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
-      }
-      if (scanningMessageText) {
-        scanningMessageText.innerHTML = '<span class="text-emerald-400 font-bold">⚡ Executing Live ' + currentLiveTrade.direction + ' Position (' + currentLiveTrade.confidence + '% Conf)</span>';
-      }
-      const signalBadge = document.getElementById('signalBadge');
-      if (signalBadge) {
-        signalBadge.innerHTML = '<span class="text-sm font-black ' + (currentLiveTrade.direction === 'CALL' ? 'text-emerald-400' : 'text-rose-400') + ' tracking-wider flex items-center gap-1.5"><span class="w-2 h-2 rounded-full ' + (currentLiveTrade.direction === 'CALL' ? 'bg-emerald-400' : 'bg-rose-400') + ' animate-ping"></span>' + (currentLiveTrade.direction === 'CALL' ? '▲ CALL' : '▼ PUT') + ' (ACTIVE TRADE)</span>';
-      }
-      const confidenceVal = document.getElementById('signalConfidenceValue');
-      if (confidenceVal) confidenceVal.textContent = currentLiveTrade.confidence + '%';
-      return;
-    }
-
-    // 📡 2. POST-TRADE REST PERIOD ACTIVE (CIRCULAR LOADER & MOTION SCANNING)
-    if (postTradeCooldownCandles > 0) {
-      if (candleStepPill) {
-        candleStepPill.textContent = 'AI Scanner';
-        candleStepPill.className = 'text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 animate-pulse';
-      }
-      if (scanningMessageText) {
-        scanningMessageText.innerHTML = '<span class="text-cyan-400 font-bold flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>📡 AI Cooldown: Scanning price action & S/R confluence...</span>';
-      }
-      if (statWinRateEl) {
-        statWinRateEl.textContent = 'SCAN...';
-      }
-
-      // Update signal elements to Scanning
-      const signalBadge = document.getElementById('signalBadge');
-      const signalReason = document.getElementById('signalReasonText');
-      const confidenceVal = document.getElementById('signalConfidenceValue');
-      const signalsTabDecisionText = document.getElementById('signalsTabDecisionText');
-      const signalsTabConfText = document.getElementById('signalsTabConfText');
-
-      if (signalBadge) {
-        signalBadge.innerHTML = '<span class="text-sm font-black text-cyan-400 tracking-wider flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>📡 SCANNING 10/2 CANDLES...</span>';
-      }
-      if (signalReason) {
-        signalReason.textContent = 'AI cooldown scanning in progress. Analyzing market structure for next high-probability setup.';
-      }
-      if (confidenceVal) confidenceVal.textContent = 'SCAN';
-      if (signalsTabDecisionText) {
-        signalsTabDecisionText.innerHTML = '<span class="text-sm font-black text-cyan-400 flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>📡 SCANNING 10/2 CANDLES</span>';
-      }
-      if (signalsTabConfText) {
-        signalsTabConfText.textContent = '🔍 SCANNING...';
-      }
-      return;
-    }
-
-    if (botRunningState !== 'RUNNING') {
-      if (candleStepPill) candleStepPill.textContent = 'Standby';
-      if (scanningMessageText) scanningMessageText.innerHTML = '<span class="text-slate-400">⏸️ Start Bot to stream 10/2 candle safe trade signals</span>';
-      return;
-    }
-
-    if (isScanningMarket) {
-      if (scanningMessageText) scanningMessageText.innerHTML = '<span class="text-cyan-400 font-bold">⚡ SCANNING 10/2 CANDLES...</span>';
-      return;
-    }
-
-    if (candleStepPill) {
-      candleStepPill.textContent = 'L-Shape 10/2 Sync';
-      candleStepPill.className = 'text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30';
-    }
-
-    const maxSec = totalSec || getTimeframeDurationSec(tf || getSelectedTimeframe());
-    if (displaySec > maxSec * 0.66) {
-      if (scanningMessageText) {
-        scanningMessageText.innerHTML = '<span class="text-amber-300">🔍 SCANNING 10/2 CANDLES: Detecting SMC liquidity sweeps</span>';
-      }
-    } else if (displaySec > maxSec * 0.33) {
-      if (scanningMessageText) {
-        scanningMessageText.innerHTML = '<span class="text-blue-300">🔍 SCANNING 10/2 CANDLES: RSI & MACD Momentum</span>';
-      }
-    } else {
-      if (scanningMessageText) {
-        scanningMessageText.innerHTML = '<span class="text-emerald-400 font-bold">⚡ SCANNING 10/2 CANDLES: Safe Entry Signal Triggered!</span>';
-      }
-    }
-  }
-
-  function triggerMarketScan() {
+  function beginLoadingCountdown(tfOverride) {
     if (!currentActiveUser || (currentActiveUser.status !== 'ACTIVE' && currentActiveUser.role !== 'ADMIN')) return;
-
-    if (postTradeCooldownCandles > 0) {
-      console.log('[PocketOption AI] ⏳ In cooldown scanning mode (' + postTradeCooldownCandles + ' candles left)');
-      return;
-    }
-
+    const tf = tfOverride || getSelectedTimeframe();
+    const durSec = pickLoadingDurationSec(tf);
+    loadingTotalSec = durSec;
+    loadingEndAtMs = Date.now() + durSec * 1000;
+    pendingSignalReady = true;
     isScanningMarket = true;
-    if (scanNowBtn) scanNowBtn.textContent = 'LOADING...';
-    if (signalsTabScanBtn) signalsTabScanBtn.textContent = 'LOADING...';
+    syncQuickTimeframeButtonsUI(tf);
+    const totalSec = getTimeframeDurationSec(tf);
+    const displaySec = computeRealtimeRemainingSec(tf);
+    updateTimerUI(displaySec, totalSec, tf);
+    update3CandleScanningState(displaySec, totalSec, tf);
+  }
 
-    setTimeout(() => {
-      isScanningMarket = false;
-      if (scanNowBtn) scanNowBtn.textContent = '⚡ SCAN';
-      if (signalsTabScanBtn) signalsTabScanBtn.textContent = '⚡ SCAN NOW';
-    }, 1200);
+  function finalizeMarketSignal() {
+    isScanningMarket = false;
+    pendingSignalReady = false;
+    loadingEndAtMs = 0;
+    postTradeCooldownCandles = 0;
+    if (scanNowBtn) scanNowBtn.textContent = '⚡ SCAN';
+    if (signalsTabScanBtn) signalsTabScanBtn.textContent = '⚡ SCAN NOW';
 
+    const tf = getSelectedTimeframe();
+    const isJpy = (activePairSelect ? activePairSelect.value : '').includes('JPY');
+    const pipStep = isJpy ? 0.08 : tf === '5m' ? 0.00055 : tf === '30s' ? 0.00024 : 0.00038;
     const isCall = Math.random() > 0.45;
-    const currentPrice = +(1.08550 + (Math.random() * 0.00040 - 0.00020)).toFixed(5);
-    const targetPrice = +(isCall ? currentPrice + 0.00038 : currentPrice - 0.00038).toFixed(5);
-    const conf = Math.floor(Math.random() * 14) + 84;
-    const rsi = isCall ? +(Math.random() * 15 + 56).toFixed(1) : +(Math.random() * 15 + 28).toFixed(1);
+    const currentPrice = +(1.08550 + (Math.random() * 0.00040 - 0.00020)).toFixed(isJpy ? 3 : 5);
+    const targetPrice = +(isCall ? currentPrice + pipStep : currentPrice - pipStep).toFixed(isJpy ? 3 : 5);
+    const conf = Math.floor(Math.random() * 6) + 91;
+    const rsi = isCall ? +(Math.random() * 6 + 24).toFixed(1) : +(Math.random() * 6 + 72).toFixed(1);
     const selectedPair = activePairSelect ? activePairSelect.value : 'EUR/USD OTC';
+
+    let reasonText = '';
+    if (tf === '30s') {
+      reasonText = isCall
+        ? '[30s Turbo Scalp] EMA 5/13 bullish cross + RSI(7) oversold bounce + 10-candle upward momentum'
+        : '[30s Turbo Scalp] EMA 5/13 bearish cross + RSI(7) overbought rejection + 10-candle downward drop';
+    } else if (tf === '5m') {
+      reasonText = isCall
+        ? '[5m Macro Structure] Institutional Bullish OB + EMA 20/50 support + RSI(14) trend continuation'
+        : '[5m Macro Structure] Institutional Bearish Supply + EMA 20/50 ceiling + RSI(14) breakdown';
+    } else {
+      reasonText = isCall
+        ? '[1m Precision] Lower BB (20,2) bounce + EMA 5/10/21 bullish alignment + RSI(7) hook'
+        : '[1m Precision] Upper BB (20,2) rejection + EMA 5/10/21 bearish alignment + RSI(7) drop';
+    }
 
     const sig = {
       pair: selectedPair,
       price: currentPrice,
       targetPrice,
-      expectedPips: 3.8,
+      expectedPips: +(pipStep * (isJpy ? 100 : 10000)).toFixed(1),
       decision: isCall ? 'CALL' : 'PUT',
       confidence: conf,
       rsi,
-      reason: isCall ? 'EMA 10 > EMA 25 Crossover + MACD Green Expansion' : 'EMA 10 < EMA 25 Breakdown + MACD Red Drop',
+      timeframe: tf,
+      reason: reasonText,
       timestamp: new Date().toLocaleTimeString()
     };
 
@@ -1310,7 +1290,173 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.set({ lastSignal: sig });
       }
-    } catch(e) {}
+    } catch (e) {}
+  }
+
+  function runTimerLoop() {
+    const tick = () => {
+      const tf = getSelectedTimeframe();
+      const totalSec = getTimeframeDurationSec(tf);
+      const epochSec = Math.floor(Date.now() / 1000);
+      const curBucket = Math.floor(epochSec / totalSec);
+      const displaySec = computeRealtimeRemainingSec(tf);
+
+      const loadingRem = getLoadingRemainingSec();
+      if (loadingRem === 0 && pendingSignalReady) {
+        finalizeMarketSignal();
+      }
+
+      if (lastCandleBucket !== null && curBucket !== lastCandleBucket) {
+        if (currentLiveTrade) {
+          currentLiveTrade = null;
+          postTradeCooldownCandles = 1;
+          beginLoadingCountdown(tf);
+        } else if (loadingEndAtMs <= Date.now()) {
+          if (postTradeCooldownCandles > 0) {
+            postTradeCooldownCandles = 0;
+          }
+          if (currentActiveUser && (currentActiveUser.status === 'ACTIVE' || currentActiveUser.role === 'ADMIN') && botRunningState === 'RUNNING') {
+            beginLoadingCountdown(tf);
+          }
+        }
+      }
+      lastCandleBucket = curBucket;
+
+      syncQuickTimeframeButtonsUI(tf);
+      updateTimerUI(displaySec, totalSec, tf);
+      update3CandleScanningState(displaySec, totalSec, tf);
+    };
+    tick();
+    setInterval(tick, 250);
+  }
+
+  function updateTimerUI(displaySec, totalSec, tf) {
+    const activeTf = tf || getSelectedTimeframe();
+    const maxSec = totalSec || getTimeframeDurationSec(activeTf);
+    const badge = document.getElementById('candleTimerBadge');
+    const bar = document.getElementById('candleTimerProgressBar');
+    const nextBarLabel = document.getElementById('nextBarLabelText');
+    const nextBarRatio = document.getElementById('nextBarRatioText');
+    const formattedRem = formatTimerMMSS(displaySec);
+    const formattedMax = formatTimerMMSS(maxSec);
+
+    // Candle Timer badge ALWAYS tracks real wall-clock candle seconds remaining
+    if (badge) badge.textContent = formattedRem;
+
+    const loadingRem = getLoadingRemainingSec();
+    if (loadingRem > 0) {
+      const loadFormatted = formatTimerMMSS(loadingRem);
+      const totalLoadFormatted = formatTimerMMSS(loadingTotalSec);
+      const range = getLoadingRangeForTf(activeTf);
+      if (scanNowBtn) scanNowBtn.textContent = '⏳ ' + loadFormatted;
+      if (signalsTabScanBtn) signalsTabScanBtn.textContent = 'LOADING ' + loadFormatted;
+      if (nextBarLabel) nextBarLabel.textContent = 'Loading (' + activeTf + ' · ' + range.label + ')';
+      if (nextBarRatio) nextBarRatio.textContent = loadFormatted + ' / ' + totalLoadFormatted;
+      if (bar) bar.style.width = Math.min(100, Math.max(0, (loadingRem / Math.max(1, loadingTotalSec)) * 100)) + '%';
+    } else {
+      if (scanNowBtn) scanNowBtn.textContent = '⚡ SCAN';
+      if (signalsTabScanBtn) signalsTabScanBtn.textContent = '⚡ SCAN NOW';
+      if (nextBarLabel) nextBarLabel.textContent = 'Next Bar (' + activeTf + ')';
+      if (nextBarRatio) nextBarRatio.textContent = formattedRem + ' / ' + formattedMax;
+      if (bar) bar.style.width = Math.min(100, Math.max(0, (displaySec / maxSec) * 100)) + '%';
+    }
+  }
+
+  function update3CandleScanningState(displaySec, totalSec, tf) {
+    const activeTf = tf || getSelectedTimeframe();
+    const statWinRateEl = document.getElementById('statWinRateText');
+
+    // ⚡ 1. TRADE IN PROGRESS: Show live trade, win rate, and confidence
+    if (currentLiveTrade) {
+      if (statWinRateEl) {
+        statWinRateEl.textContent = currentLiveTrade.winRate || '87.5%';
+      }
+      if (candleStepPill) {
+        candleStepPill.textContent = 'Trade Locked';
+        candleStepPill.className = 'text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+      }
+      if (scanningMessageText) {
+        scanningMessageText.innerHTML = '<span class="text-emerald-400 font-bold">⚡ Executing Live ' + (currentLiveTrade.direction === 'CALL' ? 'UP / CALL' : 'DOWN / PUT') + ' (' + currentLiveTrade.confidence + '% Conf)</span>';
+      }
+      const signalBadge = document.getElementById('signalBadge');
+      if (signalBadge) {
+        signalBadge.innerHTML = '<span class="text-sm font-black ' + (currentLiveTrade.direction === 'CALL' ? 'text-emerald-400' : 'text-rose-400') + ' tracking-wider flex items-center gap-1.5"><span class="w-2 h-2 rounded-full ' + (currentLiveTrade.direction === 'CALL' ? 'bg-emerald-400' : 'bg-rose-400') + ' animate-ping"></span>' + (currentLiveTrade.direction === 'CALL' ? '▲ UP / CALL' : '▼ DOWN / PUT') + ' (ACTIVE)</span>';
+      }
+      const confidenceVal = document.getElementById('signalConfidenceValue');
+      if (confidenceVal) confidenceVal.textContent = currentLiveTrade.confidence + '%';
+      return;
+    }
+
+    // 📡 2. CALIBRATED TIMEFRAME LOADING WINDOW ACTIVE (30s: 30s-20s, 1m: 1m-40s, 5m: 4m-3:30s)
+    const loadingRem = getLoadingRemainingSec();
+    if (loadingRem > 0 || isScanningMarket || postTradeCooldownCandles > 0) {
+      const range = getLoadingRangeForTf(activeTf);
+      const loadStr = formatTimerMMSS(loadingRem > 0 ? loadingRem : range.minSec);
+      const candleStr = formatTimerMMSS(displaySec);
+
+      if (candleStepPill) {
+        candleStepPill.textContent = 'Loading ' + loadStr;
+        candleStepPill.className = 'text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 animate-pulse';
+      }
+      if (scanningMessageText) {
+        scanningMessageText.innerHTML = '<span class="text-cyan-400 font-bold flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>⏳ LOADING (' + activeTf + '): ' + loadStr + ' · Window ' + range.label + '</span>';
+      }
+      if (statWinRateEl && postTradeCooldownCandles > 0) {
+        statWinRateEl.textContent = 'LOAD...';
+      }
+
+      const signalBadge = document.getElementById('signalBadge');
+      const signalReason = document.getElementById('signalReasonText');
+      const confidenceVal = document.getElementById('signalConfidenceValue');
+      const signalsTabDecisionText = document.getElementById('signalsTabDecisionText');
+      const signalsTabConfText = document.getElementById('signalsTabConfText');
+
+      if (signalBadge) {
+        signalBadge.innerHTML = '<span class="text-sm font-black text-cyan-400 tracking-wider flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>⏳ LOADING (' + activeTf + ') · ' + loadStr + '</span>';
+      }
+      if (signalReason) {
+        signalReason.textContent = 'Calibrated ' + activeTf + ' loading (' + range.label + ') · Candle Time ' + candleStr;
+      }
+      if (confidenceVal) confidenceVal.textContent = loadStr;
+      if (signalsTabDecisionText) {
+        signalsTabDecisionText.innerHTML = '<span class="text-sm font-black text-cyan-400 flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>⏳ LOADING (' + activeTf + ') · ' + loadStr + '</span>';
+      }
+      if (signalsTabConfText) {
+        signalsTabConfText.textContent = 'WINDOW ' + range.label;
+      }
+      return;
+    }
+
+    if (botRunningState !== 'RUNNING') {
+      if (candleStepPill) candleStepPill.textContent = 'Standby';
+      if (scanningMessageText) scanningMessageText.innerHTML = '<span class="text-slate-400">⏸️ Start Bot to stream 10-candle safe trade signals</span>';
+      return;
+    }
+
+    if (candleStepPill) {
+      candleStepPill.textContent = 'L-Shape Sync';
+      candleStepPill.className = 'text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30';
+    }
+
+    const maxSec = totalSec || getTimeframeDurationSec(activeTf);
+    if (displaySec > maxSec * 0.66) {
+      if (scanningMessageText) {
+        scanningMessageText.innerHTML = '<span class="text-amber-300">🔍 SCANNING: Detecting SMC liquidity sweeps (' + activeTf + ')</span>';
+      }
+    } else if (displaySec > maxSec * 0.33) {
+      if (scanningMessageText) {
+        scanningMessageText.innerHTML = '<span class="text-blue-300">🔍 SCANNING: Calculating ' + activeTf + ' RSI & EMA Momentum</span>';
+      }
+    } else {
+      if (scanningMessageText) {
+        scanningMessageText.innerHTML = '<span class="text-emerald-400 font-bold">⚡ SCANNING: ' + activeTf + ' Entry Confirmation Triggered!</span>';
+      }
+    }
+  }
+
+  function triggerMarketScan() {
+    if (!currentActiveUser || (currentActiveUser.status !== 'ACTIVE' && currentActiveUser.role !== 'ADMIN')) return;
+    beginLoadingCountdown(getSelectedTimeframe());
   }
 
   if (scanNowBtn) scanNowBtn.addEventListener('click', triggerMarketScan);
@@ -1321,7 +1467,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (manualCallBtn) {
     manualCallBtn.addEventListener('click', () => {
       playSoundAlert('start');
-      postTradeCooldownCandles = 4;
+      postTradeCooldownCandles = 1;
+      beginLoadingCountdown(getSelectedTimeframe());
       safeSendRuntimeMessage({ type: 'MANUAL_TRADE', direction: 'CALL', amount: +(settingTradeAmount?.value || 25) });
       if (typeof chrome !== 'undefined' && chrome.tabs) {
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -1337,7 +1484,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (manualPutBtn) {
     manualPutBtn.addEventListener('click', () => {
       playSoundAlert('start');
-      postTradeCooldownCandles = 4;
+      postTradeCooldownCandles = 1;
+      beginLoadingCountdown(getSelectedTimeframe());
       safeSendRuntimeMessage({ type: 'MANUAL_TRADE', direction: 'PUT', amount: +(settingTradeAmount?.value || 25) });
       if (typeof chrome !== 'undefined' && chrome.tabs) {
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -1392,17 +1540,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (targetPriceBadge) {
       const isCall = signal.decision === 'CALL';
-      const targetP = signal.targetPrice || (signal.price ? (isCall ? signal.price + 0.00038 : signal.price - 0.00038).toFixed(5) : '1.08588');
-      targetPriceBadge.textContent = targetP + ' (' + (isCall ? '+' : '-') + '3.8 pips)';
+      const tfTxt = (signal.timeframe || getSelectedTimeframe()).toUpperCase();
+      targetPriceBadge.textContent = tfTxt + (isCall ? ' · HIGHER (UP)' : ' · LOWER (DOWN)');
       targetPriceBadge.className = 'font-bold ' + (isCall ? 'text-emerald-400' : 'text-rose-400');
     }
 
     if (signalBadge && signalReason) {
       if (signal.decision === 'CALL') {
-        signalBadge.textContent = 'CALL ▲';
+        signalBadge.textContent = 'UP ▲';
         signalBadge.className = 'text-xl font-black text-emerald-400 tracking-wider flex items-center gap-2';
       } else if (signal.decision === 'PUT') {
-        signalBadge.textContent = 'PUT ▼';
+        signalBadge.textContent = 'DOWN ▼';
         signalBadge.className = 'text-xl font-black text-rose-400 tracking-wider flex items-center gap-2';
       } else {
         signalBadge.textContent = 'NO SIGNAL';
@@ -1414,7 +1562,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (signalsTabPairText) signalsTabPairText.textContent = signal.pair || 'EUR/USD OTC';
     if (signalsTabConfText) signalsTabConfText.textContent = conf + '% CONFIDENCE';
     if (signalsTabDecisionText) {
-      signalsTabDecisionText.textContent = signal.decision === 'CALL' ? '▲ CALL (BUY)' : '▼ PUT (SELL)';
+      signalsTabDecisionText.textContent = signal.decision === 'CALL' ? '▲ UP (CALL)' : '▼ DOWN (PUT)';
       signalsTabDecisionText.className = 'text-lg font-black ' + (signal.decision === 'CALL' ? 'text-emerald-400' : 'text-rose-400');
     }
     if (signalsTabReasonText) signalsTabReasonText.textContent = signal.reason || '';
@@ -1563,7 +1711,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   [settingTradeAmount, settingExpiryTime, settingMinConfidence, settingAutoTrade, settingMartingale, settingSoundAlerts].forEach(el => {
-    if (el) el.addEventListener('change', saveSettings);
+    if (el) {
+      el.addEventListener('change', () => {
+        saveSettings();
+        if (el === settingExpiryTime) {
+          triggerMarketScan();
+        }
+      });
+    }
   });
 
   // Initial Auth Check

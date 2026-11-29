@@ -23,21 +23,21 @@ export async function downloadExtensionZip() {
 
   zip.file(
     'README.txt',
-    `Pocket Option AI Trading Assistant Pro Chrome Extension v3.4.0 (Latest Pro Build)\n` +
+    `Pocket Option AI Trading Assistant Pro Chrome Extension v3.7.0 (Latest Pro Build)\n` +
       `Updated: ${new Date().toLocaleString()}\n\n` +
-      `What's Fixed & Updated in v3.4.0:\n` +
-      `- Zero-Lag 60fps Latest-Candle Tracking: Scanner never falls behind or freezes on older candles; locks onto multi-layer chart canvases + live Y-axis price pill\n` +
-      `- Dynamic 10-Candle Trend-Morphing L-Shape Scanner: Automatically tilts upward on uptrends, downward on downtrends, and bends into an L-shape around the last 10 candles\n` +
-      `- Clean Transparent Interior: Keeps ONLY glowing cyan L-Shape brackets, morphed up/down laser wave, and "SCANNING 10/2 CANDLES"\n` +
-      `- Auto-display across ALL Pocket Option domains & mirrors + 1-click "SHOW PO AI OVERLAY ON TAB" launcher\n` +
-      `- Default Dark Mode with optional Warm Brown Light Mode switcher\n\n` +
+      `What's Fixed & Updated in v3.7.0:\n` +
+      `- Continuous Last-10-Candle L-Shape Scanner: Anchors directly onto the rightmost live candle bar so it never stops in the middle of the chart, morphing cleanly around the last 10 candles with clean SCANNING display\n` +
+      `- Upgraded 30s / 1m / 5m Multi-Timeframe Strategies: Dedicated EMA, RSI, Bollinger Bands, and spike/squeeze protection calibrated per timeframe\n` +
+      `- PC | Mobile Overlay Switcher: Toggle between full PC Extension Overlay and ultra-compact Mobile Extension Overlay\n` +
+      `- Calibrated Timeframe Loading Windows: 30s TF loads 30s–20s, 1m TF loads 1m–40s, and 5m TF loads 4m–3:30s\n` +
+      `- Live Balance & Account Sync + Silent Audio Mode across Popup & PO Overlay\n\n` +
       `Installation / Update Steps:\n` +
       `1. Unzip this package folder.\n` +
       `2. Open Google Chrome and go to chrome://extensions\n` +
       `3. Enable "Developer mode" (toggle switch in the top right corner).\n` +
       `4. Remove any older version of the extension first.\n` +
       `5. Click "Load unpacked" -> Select this unzipped folder.\n` +
-      `6. Open Pocket Option (or click the Extension icon -> "SHOW PO AI OVERLAY ON TAB") to display the PO AI Overlay & Dynamic L-Shape 10/2 Scanner immediately!`
+      `6. Open Pocket Option (or click the Extension icon -> "SHOW PO AI OVERLAY ON TAB") to display the PO AI Overlay & Dynamic 10-Candle L-Shape Scanner immediately!`
   );
 
   const content = await zip.generateAsync({ type: 'blob' });
@@ -48,7 +48,7 @@ export async function downloadExtensionZip() {
   const url = URL.createObjectURL(content);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `pocket-option-ai-extension-v3.4.0-PRO-LATEST-${dateStr}-${timeStr}.zip`;
+  a.download = `pocket-option-ai-extension-v3.7.0-PRO-LATEST-${dateStr}-${timeStr}.zip`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

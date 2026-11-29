@@ -164,7 +164,7 @@ export const GeminiVerificationModal: React.FC<GeminiVerificationModalProps> = (
                 </h2>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping"></span>
-                  gemini-3.7-flash
+                  gemini-3.8-flash
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
@@ -191,7 +191,7 @@ export const GeminiVerificationModal: React.FC<GeminiVerificationModalProps> = (
                 }`}
               >
                 {isCall ? <TrendingUp className="w-3.5 h-3.5" /> : isPut ? <TrendingDown className="w-3.5 h-3.5" /> : null}
-                {isCall ? 'NORTH · UP' : isPut ? 'SOUTH · DOWN' : signal.decision}
+                {isCall ? 'UP' : isPut ? 'DOWN' : signal.decision}
               </span>
             </div>
             <div>
@@ -360,7 +360,7 @@ export const GeminiVerificationModal: React.FC<GeminiVerificationModalProps> = (
                   }`}
                 >
                   <Zap className="w-3.5 h-3.5 fill-current" />
-                  CONFIRM {isCall ? 'NORTH · UP' : 'SOUTH · DOWN'}
+                  CONFIRM {isCall ? 'UP' : 'DOWN'}
                 </button>
               )}
             </div>

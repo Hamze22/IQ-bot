@@ -21,6 +21,8 @@ import {
   formatCandleTimer,
   getTimeframeSeconds,
   getCurrentCandleId,
+  getLoadingRangeSeconds,
+  pickLoadingDurationSeconds,
 } from '../utils/candleTimer';
 
 interface ChatGptMobileBotPreviewProps {
@@ -59,8 +61,13 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
 
   const [isScanning, setIsScanning] = useState(false);
   const totalBarSeconds = getTimeframeSeconds(timeframe);
+  const loadingRange = getLoadingRangeSeconds(timeframe);
   const [candleRemaining, setCandleRemaining] = useState<number>(() =>
     getRealtimeCandleSeconds(timeframe)
+  );
+  const [loadingSecondsLeft, setLoadingSecondsLeft] = useState<number>(0);
+  const [loadingTotalSeconds, setLoadingTotalSeconds] = useState<number>(
+    () => getLoadingRangeSeconds(timeframe).maxSec
   );
   const [isAutoExecution, setIsAutoExecution] = useState(true);
   const [nextCandleCheck, setNextCandleCheck] = useState(true);
@@ -90,10 +97,13 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
   });
 
   const lastCandleBucketRef = useRef<number>(getCurrentCandleId(timeframe));
-  const scanTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadingEndAtRef = useRef<number | null>(null);
+  const pendingScanPairRef = useRef<string | undefined>(undefined);
+  const selectedPairRef = useRef(selectedPair);
+  selectedPairRef.current = selectedPair;
 
   const finishScan = (overridePair?: string) => {
-    const pairToUse = overridePair || selectedPair;
+    const pairToUse = overridePair || selectedPairRef.current;
     const decisions: ('CALL' | 'PUT')[] = ['CALL', 'PUT'];
     const decision = decisions[Math.floor(Math.random() * decisions.length)];
     const conf = +(97.4 + Math.random() * 2.3).toFixed(1);
@@ -121,24 +131,15 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
     lastCandleBucketRef.current = getCurrentCandleId(targetTf);
     setCandleRemaining(getRealtimeCandleSeconds(targetTf));
 
-    if (scanTimeoutRef.current) {
-      clearTimeout(scanTimeoutRef.current);
-    }
+    const dur = pickLoadingDurationSeconds(targetTf);
+    pendingScanPairRef.current = overridePair;
+    loadingEndAtRef.current = Date.now() + dur * 1000;
+    setLoadingTotalSeconds(dur);
+    setLoadingSecondsLeft(dur);
     setIsScanning(true);
-    scanTimeoutRef.current = setTimeout(() => {
-      finishScan(overridePair);
-    }, 1350);
   };
 
-  useEffect(() => {
-    return () => {
-      if (scanTimeoutRef.current) {
-        clearTimeout(scanTimeoutRef.current);
-      }
-    };
-  }, []);
-
-  // Unified real-time 250ms loop for BOTH Candle Time & LOADING / Next Bar (30s, 1m, 5m)
+  // Unified real-time 250ms loop for BOTH Candle Time & Calibrated LOADING Countdown
   useEffect(() => {
     lastCandleBucketRef.current = getCurrentCandleId(timeframe);
     setCandleRemaining(getRealtimeCandleSeconds(timeframe));
@@ -147,10 +148,21 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
       const remaining = getRealtimeCandleSeconds(timeframe);
       setCandleRemaining((prev) => (prev !== remaining ? remaining : prev));
 
+      if (loadingEndAtRef.current !== null) {
+        const remLoad = Math.max(0, Math.ceil((loadingEndAtRef.current - Date.now()) / 1000));
+        setLoadingSecondsLeft((prev) => (prev !== remLoad ? remLoad : prev));
+        if (remLoad <= 0) {
+          loadingEndAtRef.current = null;
+          const pairOverride = pendingScanPairRef.current;
+          pendingScanPairRef.current = undefined;
+          finishScan(pairOverride);
+        }
+      }
+
       const currentBucket = getCurrentCandleId(timeframe);
       if (currentBucket !== lastCandleBucketRef.current) {
         lastCandleBucketRef.current = currentBucket;
-        if (nextCandleCheck) {
+        if (nextCandleCheck && loadingEndAtRef.current === null) {
           triggerScanningSequence();
         }
       }
@@ -182,6 +194,10 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
     0,
     Math.min(1, candleRemaining / (totalBarSeconds || 60))
   );
+  const loadingProgressRatio =
+    loadingTotalSeconds > 0
+      ? Math.max(0, Math.min(1, loadingSecondsLeft / loadingTotalSeconds))
+      : 0;
   const strokeDashoffsetVal = SPHERE_CIRCUMFERENCE * (1 - progressRatio);
 
   return (
@@ -537,11 +553,11 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
                   </div>
                 </div>
 
-                {/* Synchronized Timeframe Next-Bar Progress + Fluid Shimmer */}
+                {/* Calibrated Timeframe LOADING Progress + Fluid Shimmer */}
                 <div className="w-36 h-1.5 rounded-full bg-slate-800/90 overflow-hidden relative">
                   <div
                     className="h-full bg-gradient-to-r from-teal-400 to-cyan-400 rounded-full transition-all duration-300 ease-linear"
-                    style={{ width: `${Math.round(progressRatio * 100)}%` }}
+                    style={{ width: `${Math.round(loadingProgressRatio * 100)}%` }}
                   />
                   <motion.div
                     animate={{ x: ['-100%', '100%'] }}
@@ -550,10 +566,17 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
                   />
                 </div>
 
-                <p className="text-xs font-mono text-slate-400 tabular-nums">
-                  Next Bar ({timeframe}) ·{' '}
-                  <strong className="text-white">{formatCandleTimer(candleRemaining)}</strong>
-                </p>
+                <div className="space-y-0.5 tabular-nums">
+                  <p className="text-xs font-mono text-slate-300">
+                    Loading ({timeframe}) ·{' '}
+                    <strong className="text-white font-black">
+                      {formatCandleTimer(loadingSecondsLeft)}
+                    </strong>
+                  </p>
+                  <p className="text-[10px] font-mono text-slate-500">
+                    Window {loadingRange.label} · Candle {formatCandleTimer(candleRemaining)}
+                  </p>
+                </div>
               </motion.div>
             )}
           </AnimatePresence>
@@ -562,12 +585,14 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
 
       {/* 3. BOTTOM SCULPTED FLOATING CONTROL DOCK (rounded-[32px], harmonized with Gemini) */}
       <div className="w-full bg-slate-900/95 border border-slate-800 rounded-[32px] p-3.5 shadow-xl space-y-3">
-        {/* Synchronized Next Bar & Candle Time Telemetry Strip */}
+        {/* Synchronized Loading Window & Candle Time Telemetry Strip */}
         <div className="px-1.5 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
             <span className="text-slate-400">
-              Next Bar · <strong className="text-teal-300">{timeframe}</strong> (
-              {formatCandleTimer(totalBarSeconds)})
+              Loading (<strong className="text-teal-300">{timeframe}</strong>) ·{' '}
+              <strong className="text-teal-200 font-bold">
+                {isScanning ? formatCandleTimer(loadingSecondsLeft) : loadingRange.label}
+              </strong>
             </span>
             <span className="text-slate-300">
               Candle Time ·{' '}
@@ -583,7 +608,9 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
                   ? 'bg-gradient-to-r from-teal-400 to-sky-400'
                   : 'bg-gradient-to-r from-amber-400 to-purple-400'
               }`}
-              style={{ width: `${Math.round(progressRatio * 100)}%` }}
+              style={{
+                width: `${Math.round((isScanning ? loadingProgressRatio : progressRatio) * 100)}%`,
+              }}
             />
           </div>
         </div>
@@ -697,10 +724,14 @@ export const ChatGptMobileBotPreview: React.FC<ChatGptMobileBotPreviewProps> = (
           type="button"
           onClick={() => triggerScanningSequence()}
           disabled={isScanning}
-          className="w-full min-h-[48px] px-5 rounded-full bg-gradient-to-r from-teal-400 via-cyan-400 to-indigo-500 hover:from-teal-300 hover:to-indigo-400 text-slate-950 text-xs sm:text-sm font-black tracking-wide flex items-center justify-center gap-2 shadow-lg transition cursor-pointer active:scale-98 disabled:opacity-60 whitespace-nowrap"
+          className="w-full min-h-[48px] px-5 rounded-full bg-gradient-to-r from-teal-400 via-cyan-400 to-indigo-500 hover:from-teal-300 hover:to-indigo-400 text-slate-950 text-xs sm:text-sm font-black tracking-wide flex items-center justify-center gap-2 shadow-lg transition cursor-pointer active:scale-98 disabled:opacity-60 whitespace-nowrap tabular-nums"
         >
           <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
-          <span>{isScanning ? `LOADING (${timeframe})...` : 'Sync Next GPT-4o Vector'}</span>
+          <span>
+            {isScanning
+              ? `LOADING (${timeframe}) · ${formatCandleTimer(loadingSecondsLeft)}`
+              : 'Sync Next GPT-4o Vector'}
+          </span>
         </button>
       </div>
 

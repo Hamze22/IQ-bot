@@ -29,6 +29,59 @@
   padding: 6px 10px !important;
 }
 
+/* 📱 Ultra-Compact Mobile Extension Overlay Mode */
+#po-ai-floating-widget.po-mode-mobile {
+  width: 176px !important;
+  padding: 6px !important;
+  border-radius: 11px !important;
+  right: 8px !important;
+}
+
+#po-ai-floating-widget.po-mode-mobile.minimized {
+  width: auto !important;
+  padding: 4px 8px !important;
+}
+
+#po-ai-floating-widget.po-mode-mobile #po-widget-header {
+  padding-bottom: 4px !important;
+  margin-bottom: 4px !important;
+}
+
+#po-ai-floating-widget.po-mode-mobile #po-detected-pair {
+  font-size: 9px !important;
+  max-width: 64px !important;
+}
+
+#po-ai-floating-widget.po-mode-mobile #po-widget-body {
+  gap: 4px !important;
+}
+
+#po-ai-floating-widget.po-mode-mobile #po-signal-card {
+  padding: 5px 6px !important;
+  border-radius: 8px !important;
+}
+
+#po-ai-floating-widget.po-mode-mobile #po-signal-box {
+  font-size: 11px !important;
+  padding: 1px 0 !important;
+}
+
+#po-ai-floating-widget.po-mode-mobile #po-timer-card {
+  padding: 4px 6px !important;
+  border-radius: 8px !important;
+}
+
+#po-ai-floating-widget.po-mode-mobile #po-candle-timer-val {
+  font-size: 9px !important;
+}
+
+#po-ai-floating-widget.po-mode-mobile #po-exec-call,
+#po-ai-floating-widget.po-mode-mobile #po-exec-put {
+  font-size: 9.5px !important;
+  padding: 5px 3px !important;
+  border-radius: 6px !important;
+}
+
 /* ☀️ Warm Brown Light Mode for PO Overlay Widget */
 #po-ai-floating-widget.po-theme-light {
   background: #dfd2bf !important;

@@ -56,3 +56,44 @@ export function getCurrentCandleId(expiryTime: ExpiryTime | string = '1m'): numb
   const intervalMs = getTimeframeSeconds(expiryTime) * 1000;
   return Math.floor(ms / intervalMs) * intervalMs;
 }
+
+export interface LoadingTimeRange {
+  minSec: number;
+  maxSec: number;
+  label: string;
+}
+
+/**
+ * Returns the calibrated LOADING countdown range for each timeframe:
+ * - '30s' -> 30s down to 20s (20..30 seconds)
+ * - '1m'  -> 1m down to 40s  (40..60 seconds)
+ * - '5m'  -> 4m down to 3:30s (210..240 seconds)
+ */
+export function getLoadingRangeSeconds(expiryTime: ExpiryTime | string = '1m'): LoadingTimeRange {
+  const tf = String(expiryTime || '1m').trim().toLowerCase();
+  if (tf === '30s' || tf === 's30') {
+    return { minSec: 20, maxSec: 30, label: '30s–20s' };
+  }
+  if (tf === '5m' || tf === 'm5') {
+    return { minSec: 210, maxSec: 240, label: '4m–3:30s' };
+  }
+  if (tf === '2m' || tf === 'm2') {
+    return { minSec: 80, maxSec: 110, label: '1:50–1:20' };
+  }
+  if (tf === '3m' || tf === 'm3') {
+    return { minSec: 120, maxSec: 160, label: '2:40–2:00' };
+  }
+  return { minSec: 40, maxSec: 60, label: '1m–40s' };
+}
+
+/**
+ * Picks a randomized integer duration (in seconds) within the timeframe's loading range:
+ * - '30s': 20..30s
+ * - '1m' : 40..60s
+ * - '5m' : 210..240s (03:30..04:00)
+ */
+export function pickLoadingDurationSeconds(expiryTime: ExpiryTime | string = '1m'): number {
+  const { minSec, maxSec } = getLoadingRangeSeconds(expiryTime);
+  return Math.floor(Math.random() * (maxSec - minSec + 1)) + minSec;
+}
+

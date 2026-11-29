@@ -6,7 +6,7 @@ import { ConfidenceCircleGauge } from './ConfidenceCircleGauge';
 import { RsiGauge } from './RsiGauge';
 import { IQBotLogo } from './IQBotLogo';
 import { GeminiVerificationModal } from './GeminiVerificationModal';
-import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds } from '../utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getLoadingRangeSeconds, pickLoadingDurationSeconds } from '../utils/candleTimer';
 import { showSafeToast } from '../utils/safeAlert';
 import {
   GripHorizontal,
@@ -98,15 +98,35 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
   const activeUser = authService.getCurrentUser() || currentUser;
   const isAdmin = isAdminEmail(activeUser?.email);
   const [candleSec, setCandleSec] = useState<number>(() => getRealtimeCandleSeconds(timeframe));
+  const [loadingSecondsLeft, setLoadingSecondsLeft] = useState<number>(0);
+  const [loadingTotalSec, setLoadingTotalSec] = useState<number>(() => getLoadingRangeSeconds(timeframe).maxSec);
+  const loadingEndAtRef = useRef<number | null>(null);
   const [isVerifyModalOpen, setIsVerifyModalOpen] = useState<boolean>(false);
 
   const totalBarSec = getTimeframeSeconds(timeframe);
+  const loadingRange = getLoadingRangeSeconds(timeframe);
+  const isOverlayLoading = loadingSecondsLeft > 0;
+
+  const triggerOverlayLoading = (targetTf: ExpiryTime = timeframe) => {
+    const dur = pickLoadingDurationSeconds(targetTf);
+    loadingEndAtRef.current = Date.now() + dur * 1000;
+    setLoadingTotalSec(dur);
+    setLoadingSecondsLeft(dur);
+    if (onScanSignal) onScanSignal();
+  };
 
   useEffect(() => {
     setCandleSec(getRealtimeCandleSeconds(timeframe));
     const timer = setInterval(() => {
       setCandleSec(getRealtimeCandleSeconds(timeframe));
-    }, 1000);
+      if (loadingEndAtRef.current !== null) {
+        const remLoad = Math.max(0, Math.ceil((loadingEndAtRef.current - Date.now()) / 1000));
+        setLoadingSecondsLeft(remLoad);
+        if (remLoad <= 0) {
+          loadingEndAtRef.current = null;
+        }
+      }
+    }, 250);
     return () => clearInterval(timer);
   }, [timeframe]);
   // 24H Auto-Reset Trade Stats Logic
@@ -175,34 +195,39 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
   const effectiveTotal = effectiveWins + effectiveLosses;
   const effectiveWinRate = effectiveTotal > 0 ? Math.round((effectiveWins / effectiveTotal) * 100) : winRate || 88;
 
-  // Draggable overlay coordinates state (default top right position inside chart canvas)
-  const [position, setPosition] = useState<{ x: number; y: number }>({ x: 20, y: 15 });
+  // Draggable overlay coordinates state (relative translate offset so it moves freely to any side on PC & Mobile)
+  const [position, setPosition] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
-  const dragRef = useRef<{ startX: number; startY: number; posX: number; posY: number }>({
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    posX: number;
+    posY: number;
+    minDx: number;
+    maxDx: number;
+    minDy: number;
+    maxDy: number;
+  }>({
     startX: 0,
     startY: 0,
-    posX: 20,
-    posY: 15,
+    posX: 0,
+    posY: 0,
+    minDx: -400,
+    maxDx: 400,
+    minDy: -300,
+    maxDy: 300,
   });
 
   const [isMinimized, setIsMinimized] = useState(false);
   const [isCompactOverlay, setIsCompactOverlay] = useState<boolean>(true);
+  const [overlayDeviceMode, setOverlayDeviceMode] = useState<'pc' | 'mobile'>('pc');
   const containerRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
 
   // 📐 Pocket Option Chart L-Shape Candlestick Scanner State
   const [showChartLShapeScanner, setShowChartLShapeScanner] = useState<boolean>(true);
   const [lShapeCandleCount, setLShapeCandleCount] = useState<number>(2);
-
-  // 📈 Martingale Money Management State for Extension Overlay
-  const [martingaleEnabled, setMartingaleEnabled] = useState<boolean>(true);
-  const [martingaleBaseStake, setMartingaleBaseStake] = useState<number>(10);
-  const [martingaleMultiplier, setMartingaleMultiplier] = useState<number>(2.2);
-  const [martingaleMaxSteps, setMartingaleMaxSteps] = useState<number>(3);
-  const [martingaleCurrentStep, setMartingaleCurrentStep] = useState<number>(1);
-
-  const currentMartingaleStake = martingaleEnabled
-    ? +(martingaleBaseStake * Math.pow(martingaleMultiplier, martingaleCurrentStep - 1)).toFixed(2)
-    : 10;
 
   // Available Pocket Option assets for live testing auto-sync
   const poAssets = [
@@ -214,49 +239,84 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
     { name: 'EUR/GBP', payout: '87%' },
   ];
 
-  // Mouse drag handlers
-  const handleMouseDown = (e: React.MouseEvent) => {
+  // Unified Mouse & Touch drag start so overlay can move to any side on Mobile and PC
+  const beginDrag = (clientX: number, clientY: number, target: EventTarget | null) => {
+    const el = target as HTMLElement | null;
+    if (el && (el.tagName === 'BUTTON' || el.closest('button'))) return false;
+    let minDx = -500;
+    let maxDx = 500;
+    let minDy = -350;
+    let maxDy = 350;
+    if (stageRef.current && overlayRef.current) {
+      const sRect = stageRef.current.getBoundingClientRect();
+      const oRect = overlayRef.current.getBoundingClientRect();
+      minDx = sRect.left - oRect.left + 6;
+      maxDx = sRect.right - oRect.right - 6;
+      minDy = sRect.top - oRect.top + 6;
+      maxDy = sRect.bottom - oRect.bottom - 6;
+    }
     setIsDragging(true);
     dragRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
+      startX: clientX,
+      startY: clientY,
       posX: position.x,
       posY: position.y,
+      minDx,
+      maxDx,
+      minDy,
+      maxDy,
     };
+    return true;
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    beginDrag(e.clientX, e.clientY, e.target);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (!e.touches || e.touches.length === 0) return;
+    beginDrag(e.touches[0].clientX, e.touches[0].clientY, e.target);
   };
 
   useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!isDragging) return;
-      const dx = e.clientX - dragRef.current.startX;
-      const dy = e.clientY - dragRef.current.startY;
-
-      // Calculate new position
-      let newX = dragRef.current.posX + dx;
-      let newY = dragRef.current.posY + dy;
-
-      // Keep within parent container bounds if possible
-      if (containerRef.current) {
-        const rect = containerRef.current.getBoundingClientRect();
-        newX = Math.max(10, Math.min(newX, rect.width - 370));
-        newY = Math.max(10, Math.min(newY, Math.max(10, rect.height - 560)));
-      }
-
-      setPosition({ x: newX, y: newY });
+    const applyDragMove = (clientX: number, clientY: number) => {
+      const dx = Math.min(dragRef.current.maxDx, Math.max(dragRef.current.minDx, clientX - dragRef.current.startX));
+      const dy = Math.min(dragRef.current.maxDy, Math.max(dragRef.current.minDy, clientY - dragRef.current.startY));
+      setPosition({
+        x: dragRef.current.posX + dx,
+        y: dragRef.current.posY + dy,
+      });
     };
 
-    const handleMouseUp = () => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isDragging) return;
+      applyDragMove(e.clientX, e.clientY);
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!isDragging || !e.touches || e.touches.length === 0) return;
+      if (e.cancelable) e.preventDefault();
+      applyDragMove(e.touches[0].clientX, e.touches[0].clientY);
+    };
+
+    const handleDragEnd = () => {
       if (isDragging) setIsDragging(false);
     };
 
     if (isDragging) {
       window.addEventListener('mousemove', handleMouseMove);
-      window.addEventListener('mouseup', handleMouseUp);
+      window.addEventListener('mouseup', handleDragEnd);
+      window.addEventListener('touchmove', handleTouchMove, { passive: false });
+      window.addEventListener('touchend', handleDragEnd);
+      window.addEventListener('touchcancel', handleDragEnd);
     }
 
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('mouseup', handleDragEnd);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleDragEnd);
+      window.removeEventListener('touchcancel', handleDragEnd);
     };
   }, [isDragging]);
 
@@ -327,7 +387,15 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
         </div>
 
         {/* Right platform stats */}
-        <div className="flex items-center gap-3 text-xs font-mono">
+        <div className="flex items-center gap-2 text-xs font-mono flex-wrap">
+          <div className="flex items-center gap-1.5 bg-slate-900 px-3 py-1 rounded-xl border border-emerald-500/30">
+            <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300">
+              BALANCE
+            </span>
+            <span className="font-black text-white">
+              ${balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </div>
           <div className="flex items-center gap-1.5 bg-slate-900 px-3 py-1 rounded-xl border border-slate-800">
             <span className="text-slate-400 text-[10px]">PROFIT TODAY:</span>
             <span className={`font-black ${profitToday >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
@@ -342,7 +410,10 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
       </div>
 
       {/* 2. PO AI Overlay Live Widget Stage */}
-      <div className="flex-1 relative min-h-[540px] min-[1050px]:min-h-[580px] px-2.5 py-4 min-[1050px]:px-6 bg-[#070b14] flex flex-col items-center min-[1050px]:items-end justify-center overflow-hidden">
+      <div
+        ref={stageRef}
+        className="flex-1 relative min-h-[540px] min-[1050px]:min-h-[580px] px-2.5 py-4 min-[1050px]:px-6 bg-[#070b14] flex flex-col items-center min-[1050px]:items-end justify-center overflow-hidden"
+      >
         {/* Real-time Chart background with dynamic latest-candle L-Shape scanner */}
         <div
           className={`absolute inset-0 z-0 transition-all duration-700 ${
@@ -365,89 +436,269 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
         <div className="absolute inset-0 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:16px_16px] opacity-20 pointer-events-none z-1" />
 
         {/* Active Asset & Live Tick Header Bar */}
-        <div className="w-full max-w-lg min-[1050px]:max-w-[360px] flex items-center justify-between gap-2 mb-4 bg-[#0d1424]/90 backdrop-blur-md px-4 py-2.5 rounded-2xl border border-slate-800 shadow-lg relative z-10">
+        <div className="w-full max-w-lg min-[1050px]:max-w-[420px] flex flex-wrap items-center justify-between gap-2 mb-4 bg-[#0d1424]/90 backdrop-blur-md px-3.5 py-2 rounded-2xl border border-slate-800 shadow-lg relative z-10">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-mono font-bold text-slate-400">ACTIVE PAIR:</span>
-            <span className="text-sm font-mono font-black text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-lg border border-emerald-500/30">
+            <span className="text-[10px] font-mono font-bold text-slate-400">PAIR:</span>
+            <span className="text-xs font-mono font-black text-emerald-400 bg-emerald-500/10 px-2.5 py-0.5 rounded-lg border border-emerald-500/30">
               {activePair}
             </span>
-            <span className="text-[11px] text-slate-400 flex items-center gap-1">
+            <span className="text-[10px] text-slate-300 flex items-center gap-1 font-mono">
               <RefreshCw className="w-3 h-3 text-emerald-400 animate-spin" />
               Auto-Sync
             </span>
           </div>
 
-          <div className="text-xs font-mono text-slate-400">
-            PRICE: <span className="text-emerald-400 font-bold">{currentPrice.toFixed(5)}</span>
+          <div className="flex items-center gap-2.5 text-[11px] font-mono text-slate-400">
+            <span>
+              BAL: <strong className="text-cyan-300 font-black">${balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+            </span>
+            <span>
+              PRICE: <span className="text-emerald-400 font-bold">{currentPrice.toFixed(5)}</span>
+            </span>
           </div>
         </div>
 
         {/* Floating AI Overlay Badge Widget */}
         <div
+          ref={overlayRef}
+          style={{
+            transform: `translate3d(${position.x}px, ${position.y}px, 0)`,
+          }}
           className={`w-full z-50 ${
-            isCompactOverlay ? 'max-w-[275px] p-2.5 space-y-2' : 'max-w-[360px] p-4 space-y-3'
-          } bg-slate-950/95 border-2 border-emerald-500 shadow-[0_0_35px_rgba(16,185,129,0.35)] rounded-2xl backdrop-blur-xl transition-all outline-none relative ${
-            isDragging ? 'opacity-90 scale-[1.02] shadow-[0_0_45px_rgba(16,185,129,0.7)] cursor-grabbing' : ''
+            overlayDeviceMode === 'mobile'
+              ? 'max-w-[186px] p-1.5 space-y-1.5 rounded-xl border'
+              : isCompactOverlay
+              ? 'max-w-[275px] p-2.5 space-y-2 rounded-2xl border-2'
+              : 'max-w-[360px] p-4 space-y-3 rounded-2xl border-2'
+          } bg-slate-950/95 border-emerald-500 shadow-[0_0_35px_rgba(16,185,129,0.35)] backdrop-blur-xl outline-none relative ${
+            isDragging ? 'opacity-90 scale-[1.02] shadow-[0_0_45px_rgba(16,185,129,0.7)] cursor-grabbing' : 'transition-shadow'
           }`}
         >
-          {/* DRAG HANDLE & OVERLAY HEADER */}
+          {/* DRAG HANDLE & OVERLAY HEADER (Mouse & Touch Draggable to any side) */}
           <div
             onMouseDown={handleMouseDown}
-            className="flex items-center justify-between pb-1.5 border-b border-slate-800/80 cursor-grab active:cursor-grabbing hover:bg-slate-900/60 p-1 rounded-xl transition select-none"
-            title="Click & Drag mouse to position this popup anywhere on screen"
+            onTouchStart={handleTouchStart}
+            style={{ touchAction: 'none' }}
+            className={`flex items-center justify-between border-b border-slate-800/80 cursor-grab active:cursor-grabbing hover:bg-slate-900/60 rounded-lg transition select-none gap-1 ${
+              overlayDeviceMode === 'mobile' ? 'pb-1 px-0.5' : 'pb-1.5 p-1'
+            }`}
+            title="Drag anywhere on screen (PC & Mobile)"
           >
-            <div className="flex items-center gap-1.5">
-              <GripHorizontal className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
-              <span className="font-mono font-black text-xs text-white truncate max-w-[105px]">
+            <div className="flex items-center gap-1 min-w-0">
+              <GripHorizontal className={`${overlayDeviceMode === 'mobile' ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-emerald-400 animate-pulse shrink-0`} />
+              <span className={`font-mono font-black text-white truncate ${overlayDeviceMode === 'mobile' ? 'text-[9.5px] max-w-[66px]' : 'text-xs max-w-[105px]'}`}>
                 {activePair}
               </span>
-              <span className="flex items-center gap-1 px-1.5 py-0.2 rounded text-[7.5px] font-mono font-black border border-emerald-500/40 bg-emerald-500/20 text-emerald-400">
-                <span className={`w-1.5 h-1.5 rounded-full ${botStatus === 'RUNNING' ? 'bg-emerald-400 animate-ping' : 'bg-slate-500'}`} />
-                {botStatus === 'RUNNING' ? 'LIVE' : 'OFF'}
-              </span>
+              {overlayDeviceMode === 'pc' && (
+                <span className="flex items-center gap-1 px-1.5 py-0.2 rounded text-[7.5px] font-mono font-black border border-emerald-500/40 bg-emerald-500/20 text-emerald-400 shrink-0">
+                  <span className={`w-1.5 h-1.5 rounded-full ${botStatus === 'RUNNING' ? 'bg-emerald-400 animate-ping' : 'bg-slate-500'}`} />
+                  {botStatus === 'RUNNING' ? 'LIVE' : 'OFF'}
+                </span>
+              )}
             </div>
 
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => setShowChartLShapeScanner(!showChartLShapeScanner)}
-                className={`px-1.5 py-0.5 text-[7.5px] font-mono font-black rounded transition flex items-center gap-0.5 cursor-pointer ${
-                  showChartLShapeScanner
-                    ? 'bg-cyan-500 text-slate-950 shadow-sm font-black'
-                    : 'bg-slate-900 text-slate-400 hover:text-cyan-300 border border-cyan-500/30'
-                }`}
-                title="Toggle L-Shape Scanner on Pocket Option Chart"
-              >
-                📐 {showChartLShapeScanner ? 'L-SHAPE' : 'SCANNER'}
-              </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {/* PC | Mobile Compact Switcher */}
+              <div className="inline-flex items-center bg-slate-900 border border-slate-700/80 rounded p-0.5 gap-0.5" title="Switch Overlay PC / Mobile">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverlayDeviceMode('pc');
+                    setPosition({ x: 0, y: 0 });
+                  }}
+                  className={`px-1 py-0.2 text-[7px] font-mono font-black rounded transition cursor-pointer ${
+                    overlayDeviceMode === 'pc'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  PC
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverlayDeviceMode('mobile');
+                    setPosition({ x: 0, y: 0 });
+                  }}
+                  className={`px-1 py-0.2 text-[7px] font-mono font-black rounded transition cursor-pointer ${
+                    overlayDeviceMode === 'mobile'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  MOB
+                </button>
+              </div>
+
+              {overlayDeviceMode === 'pc' && (
+                <button
+                  onClick={() => setShowChartLShapeScanner(!showChartLShapeScanner)}
+                  className={`px-1.5 py-0.5 text-[7.5px] font-mono font-black rounded transition flex items-center gap-0.5 cursor-pointer ${
+                    showChartLShapeScanner
+                      ? 'bg-cyan-500 text-slate-950 shadow-sm font-black'
+                      : 'bg-slate-900 text-slate-400 hover:text-cyan-300 border border-cyan-500/30'
+                  }`}
+                  title="Toggle L-Shape Scanner on Pocket Option Chart"
+                >
+                  📐 {showChartLShapeScanner ? 'L-SHAPE' : 'SCANNER'}
+                </button>
+              )}
               {onScanSignal && (
                 <button
-                  onClick={onScanSignal}
-                  className="px-1.5 py-0.5 bg-blue-600 hover:bg-blue-500 text-white font-black text-[8px] rounded transition shadow flex items-center gap-0.5 active:scale-95 cursor-pointer"
+                  onClick={() => triggerOverlayLoading(timeframe)}
+                  disabled={isOverlayLoading}
+                  className="px-1.5 py-0.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-70 text-white font-black text-[7.5px] rounded transition shadow flex items-center gap-0.5 active:scale-95 cursor-pointer tabular-nums"
                   title="Scan Signal Now"
                 >
-                  ⚡ SCAN
+                  {isOverlayLoading ? `⏳ ${formatCandleTimer(loadingSecondsLeft)}` : overlayDeviceMode === 'mobile' ? '⚡' : '⚡ SCAN'}
+                </button>
+              )}
+              {overlayDeviceMode === 'pc' && (
+                <button
+                  onClick={() => setIsCompactOverlay(!isCompactOverlay)}
+                  className="px-1.5 py-0.5 text-[7.5px] font-mono font-black bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/30 rounded transition cursor-pointer"
+                  title={isCompactOverlay ? 'Expand Full View' : 'Minimize to Compact HUD'}
+                >
+                  {isCompactOverlay ? 'FULL' : 'MINI'}
                 </button>
               )}
               <button
-                onClick={() => setIsCompactOverlay(!isCompactOverlay)}
-                className="px-1.5 py-0.5 text-[7.5px] font-mono font-black bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/30 rounded transition cursor-pointer"
-                title={isCompactOverlay ? 'Expand Full View' : 'Minimize to Compact HUD'}
-              >
-                {isCompactOverlay ? 'FULL' : 'MINI'}
-              </button>
-              <button
                 onClick={() => setIsMinimized(!isMinimized)}
-                className="p-1 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800 transition cursor-pointer"
+                className="p-0.5 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800 transition cursor-pointer"
                 title={isMinimized ? 'Expand Popup' : 'Minimize Popup'}
               >
-                {isMinimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+                {isMinimized ? <Maximize2 className="w-3 h-3" /> : <Minimize2 className="w-3 h-3" />}
               </button>
             </div>
           </div>
 
           {/* Content (Hidden if Minimized) */}
           {!isMinimized && (
-            isCompactOverlay ? (
+            <>
+              {/* Live Screen Balance Auto-Sync Bar (PC & Mobile, also draggable) */}
+              <div
+                onMouseDown={handleMouseDown}
+                onTouchStart={handleTouchStart}
+                style={{ touchAction: 'none' }}
+                className={`flex items-center justify-between bg-slate-900/95 border border-emerald-500/30 font-mono cursor-grab active:cursor-grabbing select-none ${
+                  overlayDeviceMode === 'mobile' ? 'px-1.5 py-1 rounded-lg' : 'px-2.5 py-1.5 rounded-xl'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`font-black px-1 py-0.2 rounded border uppercase shrink-0 bg-cyan-500/15 text-cyan-300 border-cyan-500/40 ${
+                      overlayDeviceMode === 'mobile' ? 'text-[6.5px]' : 'text-[7.5px]'
+                    }`}
+                  >
+                    BALANCE
+                  </span>
+                  {overlayDeviceMode === 'pc' && (
+                    <span className="text-[7.5px] text-slate-400 font-bold">AUTO-SYNC:</span>
+                  )}
+                </div>
+                <span className={`font-black text-emerald-400 tabular-nums ${overlayDeviceMode === 'mobile' ? 'text-[9.5px]' : 'text-[11px]'}`}>
+                  ${balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+
+              {overlayDeviceMode === 'mobile' ? (
+              /* 📱 ULTRA-COMPACT MOBILE EXTENSION OVERLAY (Cabir Yar & Options Yar) */
+              <div className="space-y-1.5">
+                {/* Compact Signal Pill */}
+                <div
+                  className={`px-2 py-1.5 rounded-lg border text-center font-mono ${
+                    isOverlayLoading
+                      ? 'bg-cyan-950/60 border-cyan-500/60 text-cyan-300'
+                      : decision === 'CALL'
+                      ? 'bg-emerald-950/80 border-emerald-500/70 text-emerald-300'
+                      : decision === 'PUT'
+                      ? 'bg-rose-950/80 border-rose-500/70 text-rose-300'
+                      : 'bg-slate-900 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <div className="text-xs font-black tracking-wide tabular-nums">
+                    {isOverlayLoading
+                      ? `⏳ ${formatCandleTimer(loadingSecondsLeft)}`
+                      : decision === 'CALL'
+                      ? `▲ UP (${confidence || 94}%)`
+                      : decision === 'PUT'
+                      ? `▼ DOWN (${confidence || 94}%)`
+                      : '⏳ SCAN...'}
+                  </div>
+                </div>
+
+                {/* Compact Timeframe + Candle Timer */}
+                <div className="bg-slate-900/90 border border-slate-800 rounded-lg p-1.5 space-y-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-0.5 bg-slate-950 p-0.5 rounded border border-slate-800">
+                      {(['30s', '1m', '5m'] as ExpiryTime[]).map((tf) => (
+                        <button
+                          key={tf}
+                          type="button"
+                          onClick={() => {
+                            setTimeframe(tf);
+                            triggerOverlayLoading(tf);
+                          }}
+                          className={`px-1 py-0.2 rounded text-[7px] font-mono font-black transition cursor-pointer ${
+                            timeframe === tf
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {tf}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="font-mono font-black text-cyan-300 text-[10px] tabular-nums">
+                      {formatCandleTimer(candleSec)}
+                    </span>
+                  </div>
+                  <div className="w-full bg-slate-950 h-1 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300 ease-linear"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(
+                            0,
+                            isOverlayLoading && loadingTotalSec > 0
+                              ? (loadingSecondsLeft / loadingTotalSec) * 100
+                              : (candleSec / totalBarSec) * 100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Essential UP / DOWN + Start/Stop Only */}
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    onClick={() => onManualTrade('CALL')}
+                    className="py-1.5 px-1.5 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-[10px] rounded-lg transition cursor-pointer font-mono"
+                  >
+                    ▲ UP
+                  </button>
+                  <button
+                    onClick={() => onManualTrade('PUT')}
+                    className="py-1.5 px-1.5 bg-rose-500 hover:bg-rose-400 active:scale-95 text-white font-black text-[10px] rounded-lg transition cursor-pointer font-mono"
+                  >
+                    ▼ DOWN
+                  </button>
+                </div>
+
+                <button
+                  onClick={() => setBotStatus(botStatus === 'RUNNING' ? 'STOPPED' : 'RUNNING')}
+                  className={`w-full py-1 rounded-md font-black text-[9px] transition cursor-pointer ${
+                    botStatus === 'RUNNING'
+                      ? 'bg-rose-600/90 hover:bg-rose-500 text-white'
+                      : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                  }`}
+                >
+                  {botStatus === 'RUNNING' ? '⏹ STOP' : '▶ START'}
+                </button>
+              </div>
+            ) : isCompactOverlay ? (
               /* 🎯 ULTRA-COMPACT HUD: ONLY ESSENTIAL SIGNAL, TIMER, MARTINGALE & CONTROLS */
               <div className="space-y-2">
                 {/* 1. Essential AI Signal Card */}
@@ -470,8 +721,12 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                     </span>
                   </div>
 
-                  <div className="text-sm font-black tracking-wider flex items-center justify-center gap-1 py-0.5 font-mono">
-                    {decision === 'CALL' ? (
+                  <div className="text-sm font-black tracking-wider flex items-center justify-center gap-1 py-0.5 font-mono tabular-nums">
+                    {isOverlayLoading ? (
+                      <span className="text-cyan-300 text-xs">
+                        ⏳ LOADING ({timeframe}) · {formatCandleTimer(loadingSecondsLeft)}
+                      </span>
+                    ) : decision === 'CALL' ? (
                       <span className="text-emerald-400 drop-shadow-[0_0_8px_#10b981]">
                         ▲ HIGHER / CALL
                       </span>
@@ -480,17 +735,17 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                         ▼ LOWER / PUT
                       </span>
                     ) : (
-                      <span className="text-slate-400 text-xs">⏳ SCANNING 10/2 CANDLES...</span>
+                      <span className="text-slate-400 text-xs">⏳ SCANNING...</span>
                     )}
                   </div>
 
                   <div className="flex items-center justify-between text-[7.5px] font-mono text-slate-400 pt-1 border-t border-white/5">
                     <span>Price: {currentPrice.toFixed(activePair.includes('JPY') ? 3 : 5)}</span>
-                    <span className="text-cyan-300 font-bold">📐 L-Shape 10/2 Sync</span>
+                    <span className="text-cyan-300 font-bold">📐 L-Shape Sync</span>
                   </div>
                 </div>
 
-                {/* 2. Essential Candle Timer & Next Bar Pacing Card */}
+                {/* 2. Essential Candle Timer & Calibrated Loading Pacing Card */}
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-1.5 space-y-1">
                   <div className="flex items-center justify-between text-[8px] font-mono font-bold text-cyan-400">
                     <div className="flex items-center gap-1">
@@ -503,7 +758,10 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                           <button
                             key={tf}
                             type="button"
-                            onClick={() => setTimeframe(tf)}
+                            onClick={() => {
+                              setTimeframe(tf);
+                              triggerOverlayLoading(tf);
+                            }}
                             className={`px-1 py-0.2 rounded text-[7px] font-mono font-black transition cursor-pointer ${
                               timeframe === tf
                                 ? 'bg-cyan-500 text-slate-950'
@@ -519,59 +777,35 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   </div>
                   <div className="w-full bg-slate-950 h-1.5 rounded-full overflow-hidden border border-slate-800">
                     <div
-                      className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-1000 ease-linear"
+                      className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300 ease-linear"
                       style={{
-                        width: `${Math.min(100, Math.max(0, (candleSec / totalBarSec) * 100))}%`,
+                        width: `${Math.min(
+                          100,
+                          Math.max(
+                            0,
+                            isOverlayLoading && loadingTotalSec > 0
+                              ? (loadingSecondsLeft / loadingTotalSec) * 100
+                              : (candleSec / totalBarSec) * 100
+                          )
+                        )}%`,
                       }}
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[7px] font-mono text-slate-400 pt-0.5">
-                    <span className="text-emerald-400 font-bold">Next Bar ({timeframe}): {formatCandleTimer(candleSec)}</span>
-                    <span>Target: {decision === 'CALL' ? '+3.5' : '-3.5'} pips</span>
-                  </div>
-                </div>
-
-                {/* 3. Martingale Recovery Management Card (Laptop / Extension) */}
-                <div className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-1.5 space-y-1 font-mono">
-                  <div className="flex items-center justify-between text-[7.5px] font-bold">
-                    <div className="flex items-center gap-1">
-                      <span className="text-amber-400 font-black">📈 MARTINGALE:</span>
-                      <button
-                        onClick={() => setMartingaleEnabled(!martingaleEnabled)}
-                        className={`px-1.5 py-0.2 rounded text-[7px] font-black transition cursor-pointer ${
-                          martingaleEnabled
-                            ? 'bg-amber-500 text-slate-950 shadow-sm'
-                            : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {martingaleEnabled ? 'ON' : 'OFF'}
-                      </button>
-                    </div>
-                    <span className="text-cyan-300 text-[8px]">
-                      Step {martingaleCurrentStep}/{martingaleMaxSteps} ({martingaleMultiplier}x)
+                  <div className="flex items-center justify-between text-[7px] font-mono text-slate-400 pt-0.5 tabular-nums">
+                    <span className="text-emerald-400 font-bold">
+                      Loading ({timeframe}):{' '}
+                      {isOverlayLoading ? formatCandleTimer(loadingSecondsLeft) : loadingRange.label}
                     </span>
-                  </div>
-                  <div className="flex items-center justify-between text-[7.5px] text-slate-300 pt-0.5 border-t border-slate-800/80">
-                    <span>Stake: <strong className="text-emerald-400 font-black">${currentMartingaleStake.toFixed(2)}</strong></span>
-                    <button
-                      onClick={() => {
-                        // Cycle martingale steps for testing or manual reset
-                        setMartingaleCurrentStep(prev => prev >= martingaleMaxSteps ? 1 : prev + 1);
-                      }}
-                      className="text-[7px] text-amber-300 hover:text-amber-200 underline cursor-pointer"
-                      title="Advance or Reset Martingale Step"
-                    >
-                      Cycle Step
-                    </button>
+                    <span>Expiry: {timeframe.toUpperCase()}</span>
                   </div>
                 </div>
 
-                {/* 4. PO Broker Chart L-Shape Scanner Quick Toggle */}
+                {/* 3. PO Broker Chart L-Shape Scanner Quick Toggle */}
                 <div className="flex items-center justify-between bg-slate-900/80 border border-cyan-500/30 rounded-xl p-1.5 px-2 text-[7.5px] font-mono">
                   <span className="text-cyan-400 font-bold flex items-center gap-1">
                     <span>📐 PO CHART SCAN:</span>
                     <strong className={showChartLShapeScanner ? 'text-emerald-400' : 'text-slate-500'}>
-                      {showChartLShapeScanner ? 'ON (10/2)' : 'OFF'}
+                      {showChartLShapeScanner ? 'ON (10C)' : 'OFF'}
                     </strong>
                   </span>
                   <button
@@ -582,7 +816,7 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   </button>
                 </div>
 
-                {/* 5. Essential Action Buttons */}
+                {/* 4. Essential Action Buttons */}
                 <div className="space-y-1.5 pt-0.5">
                   <button
                     onClick={() => {
@@ -612,13 +846,13 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                       onClick={() => onManualTrade('CALL')}
                       className="py-1.5 px-2 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-[10px] rounded-lg shadow transition flex items-center justify-center gap-1 cursor-pointer font-mono"
                     >
-                      ▲ CALL (${currentMartingaleStake})
+                      ▲ HIGHER (CALL)
                     </button>
                     <button
                       onClick={() => onManualTrade('PUT')}
                       className="py-1.5 px-2 bg-rose-500 hover:bg-rose-400 active:scale-95 text-white font-black text-[10px] rounded-lg shadow transition flex items-center justify-center gap-1 cursor-pointer font-mono"
                     >
-                      ▼ PUT (${currentMartingaleStake})
+                      ▼ LOWER (PUT)
                     </button>
                   </div>
                 </div>
@@ -884,17 +1118,22 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   </span>
                 </div>
 
-                {/* Dynamic Timeframe Candle & Next Bar Timer */}
+                {/* Dynamic Timeframe Candle & Calibrated Loading Timer */}
                 <div className="bg-slate-950 border border-cyan-500/30 p-1.5 rounded-lg space-y-1">
                   <div className="flex items-center justify-between text-[8px] font-bold text-cyan-400 font-mono">
-                    <span className="flex items-center gap-1">⏰ {timeframe} CANDLE & NEXT BAR</span>
+                    <span className="flex items-center gap-1">
+                      ⏰ {timeframe} CANDLE · LOAD {isOverlayLoading ? formatCandleTimer(loadingSecondsLeft) : loadingRange.label}
+                    </span>
                     <div className="flex items-center gap-1">
                       <div className="flex items-center gap-0.5 bg-slate-900 p-0.5 rounded border border-slate-800">
                         {(['30s', '1m', '5m'] as ExpiryTime[]).map((tf) => (
                           <button
                             key={tf}
                             type="button"
-                            onClick={() => setTimeframe(tf)}
+                            onClick={() => {
+                              setTimeframe(tf);
+                              triggerOverlayLoading(tf);
+                            }}
                             className={`px-1 py-0.2 rounded text-[7px] font-mono font-black transition cursor-pointer ${
                               timeframe === tf
                                 ? 'bg-cyan-500 text-slate-950'
@@ -909,7 +1148,20 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                     </div>
                   </div>
                   <div className="w-full bg-slate-900 h-1 rounded-full overflow-hidden border border-slate-800">
-                    <div className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-1000 ease-linear" style={{ width: `${Math.min(100, Math.max(0, (candleSec / totalBarSec) * 100))}%` }} />
+                    <div
+                      className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300 ease-linear"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(
+                            0,
+                            isOverlayLoading && loadingTotalSec > 0
+                              ? (loadingSecondsLeft / loadingTotalSec) * 100
+                              : (candleSec / totalBarSec) * 100
+                          )
+                        )}%`,
+                      }}
+                    />
                   </div>
                 </div>
 
@@ -921,23 +1173,22 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   </div>
                 </div>
 
-                {/* Target Close Price */}
-                <div className="text-[8px] font-mono font-bold bg-slate-950 border border-slate-800 py-1 px-2 rounded-lg text-center text-rose-400">
-                  Target Close ({timeframe}): {(decision === 'CALL' ? currentPrice + 0.00035 : currentPrice - 0.00035).toFixed(activePair.includes('JPY') ? 3 : 5)} ({decision === 'CALL' ? '+3.5' : '-3.5'} pips)
-                </div>
-
                 {/* Signal Banner */}
                 <div
                   className={`p-2.5 rounded-xl text-center border font-mono transition-colors shadow-lg ${
-                    decision === 'CALL'
+                    isOverlayLoading
+                      ? 'bg-slate-950 border-cyan-500/60 text-cyan-300'
+                      : decision === 'CALL'
                       ? 'bg-emerald-950/90 border-emerald-500/80 text-emerald-400 shadow-emerald-500/20'
                       : decision === 'PUT'
                       ? 'bg-rose-950/90 border-rose-500/80 text-rose-400 shadow-rose-500/20'
                       : 'bg-slate-950 border-slate-800 text-slate-400'
                   }`}
                 >
-                  <div className="text-sm font-black tracking-wider flex items-center justify-center gap-1">
-                    {decision === 'CALL'
+                  <div className="text-sm font-black tracking-wider flex items-center justify-center gap-1 tabular-nums">
+                    {isOverlayLoading
+                      ? `⏳ LOADING (${timeframe}) · ${formatCandleTimer(loadingSecondsLeft)}`
+                      : decision === 'CALL'
                       ? '▲ CALL SIGNAL (ACTIVE 1-2 CANDLES)'
                       : decision === 'PUT'
                       ? '▼ PUT SIGNAL (ACTIVE 1-2 CANDLES)'
@@ -976,7 +1227,8 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                 </button>
               </div>
             </>
-            )
+            )}
+            </>
           )}
         </div>
       </div>

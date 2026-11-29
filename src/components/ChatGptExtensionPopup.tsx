@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Sparkles,
@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 
 import { ExpiryTime } from '../types';
-import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getCurrentCandleId } from '../utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getCurrentCandleId, getLoadingRangeSeconds, pickLoadingDurationSeconds } from '../utils/candleTimer';
 
 interface ChatGptExtensionPopupProps {
   onOpenWaitlist?: () => void;
@@ -48,6 +48,9 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
   const [martingaleMultiplier] = useState(2.2);
   const [syncStatus, setSyncStatus] = useState<'CONNECTED' | 'SYNCING'>('CONNECTED');
   const [isScanning, setIsScanning] = useState(false);
+  const [loadingSecondsLeft, setLoadingSecondsLeft] = useState<number>(0);
+  const [loadingTotalSec, setLoadingTotalSec] = useState<number>(() => getLoadingRangeSeconds('1m').maxSec);
+  const loadingEndAtRef = useRef<number | null>(null);
   const [recentWinToast, setRecentWinToast] = useState<string | null>(null);
 
   // Simulated live ChatGPT-4o AI Signal & Market Metrics
@@ -84,8 +87,50 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
   ]);
 
   const totalBarSec = getTimeframeSeconds(timeframe);
+  const loadingRange = getLoadingRangeSeconds(timeframe);
 
-  // Synchronized wall-clock candle & Next Bar timer (30s, 1m, 5m)
+  const finalizeScanSignal = (activeTf: ExpiryTime, pairName: string, stake: number) => {
+    const actions: ('CALL' | 'PUT')[] = ['CALL', 'PUT'];
+    const nextAction = actions[Math.floor(Math.random() * actions.length)];
+    const conf = +(96 + Math.random() * 3.6).toFixed(1);
+    const remNow = getRealtimeCandleSeconds(activeTf);
+    setCandleSec(remNow);
+
+    setGeminiSignal({
+      action: nextAction,
+      confidence: conf,
+      reasoning:
+        nextAction === 'CALL'
+          ? `ChatGPT Deep Reasoning (${activeTf}): Fair Value Gap (FVG) mitigated. Volume delta confirms Smart Money buyers influx.`
+          : `ChatGPT Deep Reasoning (${activeTf}): High volume sell imbalance at resistance. Institutional rejection block triggered.`,
+      entryPrice: (1.08000 + Math.random() * 0.00900).toFixed(5),
+      payout: 92,
+      timer: remNow,
+      smcType: nextAction === 'CALL' ? 'Bullish BOS + FVG Bounce' : 'Liquidity Hunt + Pin Bar',
+    });
+
+    const newWinAmount = +(stake * 1.92).toFixed(2);
+    setTradeHistory((prev) => [
+      {
+        id: String(Date.now()),
+        pair: pairName,
+        action: nextAction,
+        amount: stake,
+        result: 'WIN',
+        payout: newWinAmount,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      },
+      ...prev.slice(0, 4),
+    ]);
+
+    setRecentWinToast(`+$${(stake * 0.92).toFixed(2)} Profit Recorded`);
+    setTimeout(() => setRecentWinToast(null), 3000);
+
+    setIsScanning(false);
+    setSyncStatus('CONNECTED');
+  };
+
+  // Synchronized wall-clock candle & Calibrated LOADING timer (30s: 30s-20s, 1m: 1m-40s, 5m: 4m-3:30s)
   useEffect(() => {
     setCandleSec(getRealtimeCandleSeconds(timeframe));
     let lastBucket = getCurrentCandleId(timeframe);
@@ -93,74 +138,43 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
       const rem = getRealtimeCandleSeconds(timeframe);
       const curBucket = getCurrentCandleId(timeframe);
       setCandleSec(rem);
-      setGeminiSignal(prev => ({
+      setGeminiSignal((prev) => ({
         ...prev,
         timer: rem,
       }));
-      if (curBucket !== lastBucket) {
-        lastBucket = curBucket;
-        if (isRunning) {
-          const nextAction: 'CALL' | 'PUT' = Math.random() > 0.48 ? 'CALL' : 'PUT';
-          setGeminiSignal(prev => ({
-            ...prev,
-            action: nextAction,
-            confidence: +(96 + Math.random() * 3.6).toFixed(1),
-            timer: rem,
-            reasoning: nextAction === 'CALL'
-              ? `ChatGPT Deep Reasoning (${timeframe}): Fair Value Gap (FVG) mitigated. Volume delta confirms buyers influx.`
-              : `ChatGPT Deep Reasoning (${timeframe}): High volume sell imbalance at resistance. Institutional rejection block triggered.`,
-          }));
+
+      if (loadingEndAtRef.current !== null) {
+        const remLoad = Math.max(0, Math.ceil((loadingEndAtRef.current - Date.now()) / 1000));
+        setLoadingSecondsLeft(remLoad);
+        if (remLoad <= 0) {
+          loadingEndAtRef.current = null;
+          finalizeScanSignal(timeframe, activePair, tradeAmount);
         }
       }
-    }, 1000);
+
+      if (curBucket !== lastBucket) {
+        lastBucket = curBucket;
+        if (isRunning && loadingEndAtRef.current === null) {
+          const dur = pickLoadingDurationSeconds(timeframe);
+          loadingEndAtRef.current = Date.now() + dur * 1000;
+          setLoadingTotalSec(dur);
+          setLoadingSecondsLeft(dur);
+          setIsScanning(true);
+          setSyncStatus('SYNCING');
+        }
+      }
+    }, 250);
     return () => clearInterval(interval);
-  }, [timeframe, isRunning]);
+  }, [timeframe, isRunning, activePair, tradeAmount]);
 
   const handleScanTrigger = (overrideTf?: ExpiryTime) => {
     const activeTf = overrideTf || timeframe;
+    const dur = pickLoadingDurationSeconds(activeTf);
+    loadingEndAtRef.current = Date.now() + dur * 1000;
+    setLoadingTotalSec(dur);
+    setLoadingSecondsLeft(dur);
     setIsScanning(true);
     setSyncStatus('SYNCING');
-
-    setTimeout(() => {
-      const actions: ('CALL' | 'PUT')[] = ['CALL', 'PUT'];
-      const nextAction = actions[Math.floor(Math.random() * actions.length)];
-      const conf = +(96 + Math.random() * 3.6).toFixed(1);
-      const remNow = getRealtimeCandleSeconds(activeTf);
-      setCandleSec(remNow);
-
-      setGeminiSignal({
-        action: nextAction,
-        confidence: conf,
-        reasoning: nextAction === 'CALL'
-          ? `ChatGPT Deep Reasoning (${activeTf}): Fair Value Gap (FVG) mitigated. Volume delta confirms Smart Money buyers influx.`
-          : `ChatGPT Deep Reasoning (${activeTf}): High volume sell imbalance at resistance. Institutional rejection block triggered.`,
-        entryPrice: (1.08000 + Math.random() * 0.00900).toFixed(5),
-        payout: 92,
-        timer: remNow,
-        smcType: nextAction === 'CALL' ? 'Bullish BOS + FVG Bounce' : 'Liquidity Hunt + Pin Bar',
-      });
-
-      // Add to simulated trade history
-      const newWinAmount = +(tradeAmount * 1.92).toFixed(2);
-      setTradeHistory(prev => [
-        {
-          id: String(Date.now()),
-          pair: activePair,
-          action: nextAction,
-          amount: tradeAmount,
-          result: 'WIN',
-          payout: newWinAmount,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        },
-        ...prev.slice(0, 4),
-      ]);
-
-      setRecentWinToast(`+$${(tradeAmount * 0.92).toFixed(2)} Profit Recorded`);
-      setTimeout(() => setRecentWinToast(null), 3000);
-
-      setIsScanning(false);
-      setSyncStatus('CONNECTED');
-    }, 750);
   };
 
   return (
@@ -285,10 +299,14 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
               </motion.div>
               <div>
                 <span className="text-[10px] text-slate-400 block font-mono">AI Recommendation</span>
-                <span className={`text-sm font-black tracking-wider ${
-                  geminiSignal.action === 'CALL' ? 'text-emerald-400' : 'text-rose-400'
+                <span className={`text-sm font-black tracking-wider tabular-nums ${
+                  isScanning ? 'text-cyan-300' : geminiSignal.action === 'CALL' ? 'text-emerald-400' : 'text-rose-400'
                 }`}>
-                  {geminiSignal.action === 'CALL' ? 'HIGHER / CALL' : 'LOWER / PUT'}
+                  {isScanning
+                    ? `LOADING · ${formatCandleTimer(loadingSecondsLeft)}`
+                    : geminiSignal.action === 'CALL'
+                    ? 'UP / CALL'
+                    : 'DOWN / PUT'}
                 </span>
               </div>
             </div>
@@ -302,16 +320,33 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
             </div>
           </div>
 
-          {/* Synchronized Next Bar & Candle Progress Strip */}
+          {/* Synchronized Loading Window & Candle Progress Strip */}
           <div className="bg-slate-950/90 px-2.5 py-1.5 rounded-xl border border-slate-800 space-y-1">
-            <div className="flex items-center justify-between text-[9.5px] font-mono">
-              <span className="text-slate-400">Next Bar ({timeframe})</span>
-              <span className="text-cyan-300 font-bold tabular-nums">{formatCandleTimer(candleSec)} / {formatCandleTimer(totalBarSec)}</span>
+            <div className="flex items-center justify-between text-[9.5px] font-mono tabular-nums">
+              <span className="text-slate-400">
+                Loading ({timeframe}):{' '}
+                <strong className="text-cyan-300">
+                  {isScanning ? formatCandleTimer(loadingSecondsLeft) : loadingRange.label}
+                </strong>
+              </span>
+              <span className="text-cyan-300 font-bold">
+                Candle {formatCandleTimer(candleSec)} / {formatCandleTimer(totalBarSec)}
+              </span>
             </div>
             <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
               <div
-                className="h-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-emerald-400 transition-all duration-1000 ease-linear rounded-full"
-                style={{ width: `${Math.min(100, Math.max(0, (candleSec / totalBarSec) * 100))}%` }}
+                className="h-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-emerald-400 transition-all duration-300 ease-linear rounded-full"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.max(
+                      0,
+                      isScanning && loadingTotalSec > 0
+                        ? (loadingSecondsLeft / loadingTotalSec) * 100
+                        : (candleSec / totalBarSec) * 100
+                    )
+                  )}%`,
+                }}
               />
             </div>
           </div>
@@ -429,7 +464,11 @@ export const ChatGptExtensionPopup: React.FC<ChatGptExtensionPopupProps> = ({ on
             className="py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-indigo-500/40 text-cyan-300 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shadow"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-            <span>{isScanning ? `Loading (${timeframe})...` : 'Scan Market'}</span>
+            <span className="tabular-nums">
+              {isScanning
+                ? `Loading (${timeframe}) ${formatCandleTimer(loadingSecondsLeft)}`
+                : 'Scan Market'}
+            </span>
           </motion.button>
 
           <motion.button

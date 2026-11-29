@@ -34,6 +34,8 @@ import {
   formatCandleTimer,
   getTimeframeSeconds,
   getCurrentCandleId,
+  getLoadingRangeSeconds,
+  pickLoadingDurationSeconds,
 } from '../utils/candleTimer';
 
 interface MobileBotViewProps {
@@ -210,20 +212,35 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
     };
   }, [isCleanFrame]);
 
-  // Unified Signal & Timeframe Bar Lifecycle State (30s -> 30s, 1m -> 60s, 5m -> 300s)
+  // Unified Signal, Candle Time & Calibrated Timeframe LOADING Lifecycle
+  // Loading ranges: 30s -> 30s..20s, 1m -> 1m..40s, 5m -> 4m..3:30s (240s..210s)
   const [localSignal, setLocalSignal] = useState<Signal | null>(activeSignal);
   const [secondsLeft, setSecondsLeft] = useState<number>(() => getRealtimeCandleSeconds(timeframe));
+  const [loadingSecondsLeft, setLoadingSecondsLeft] = useState<number>(0);
+  const [loadingTotalSeconds, setLoadingTotalSeconds] = useState<number>(
+    () => getLoadingRangeSeconds(timeframe).maxSec
+  );
   const totalBarSeconds = getTimeframeSeconds(timeframe);
+  const loadingRange = getLoadingRangeSeconds(timeframe);
 
   const lastCandleBucketRef = useRef<number>(getCurrentCandleId(timeframe));
-  const scanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadingEndAtRef = useRef<number | null>(null);
   const onScanSignalRef = useRef(onScanSignal);
   onScanSignalRef.current = onScanSignal;
+  const activeSignalRef = useRef(activeSignal);
+  activeSignalRef.current = activeSignal;
+  const activePairRef = useRef(activePair);
+  activePairRef.current = activePair;
+  const currentPriceRef = useRef(currentPrice);
+  currentPriceRef.current = currentPrice;
+  const candlesRef = useRef(candles);
+  candlesRef.current = candles;
 
   // Build creator-safe fallback signal if upstream returns NO_SIGNAL so LOADING never hangs
   const buildFallbackDirectionalSignal = (baseSig: Signal | null, tf: ExpiryTime, pair: string, price: number): Signal => {
-    const lastC = candles && candles.length > 0 ? candles[candles.length - 1] : null;
-    const prevC = candles && candles.length > 1 ? candles[candles.length - 2] : null;
+    const cList = candlesRef.current;
+    const lastC = cList && cList.length > 0 ? cList[cList.length - 1] : null;
+    const prevC = cList && cList.length > 1 ? cList[cList.length - 2] : null;
     const isBull =
       baseSig?.decision === 'CALL' ||
       (baseSig?.decision !== 'PUT' &&
@@ -254,15 +271,16 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
     }
   }, [activeSignal, timeframe, activePair]);
 
-  useEffect(() => {
-    return () => {
-      if (scanTimerRef.current) {
-        clearTimeout(scanTimerRef.current);
-      }
-    };
-  }, []);
+  const beginLoadingWindow = (targetTf: ExpiryTime) => {
+    const dur = pickLoadingDurationSeconds(targetTf);
+    loadingEndAtRef.current = Date.now() + dur * 1000;
+    setLoadingTotalSeconds(dur);
+    setLoadingSecondsLeft(dur);
+    setIsScanning(true);
+    onScanSignalRef.current();
+  };
 
-  // Real-time 250ms synchronized clock for BOTH Candle Time & LOADING / Next Bar (30s, 1m, 5m)
+  // Real-time 250ms synchronized clock for BOTH Candle Time & Calibrated LOADING Countdown
   useEffect(() => {
     lastCandleBucketRef.current = getCurrentCandleId(timeframe);
     setSecondsLeft(getRealtimeCandleSeconds(timeframe));
@@ -271,18 +289,32 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
       const remSec = getRealtimeCandleSeconds(timeframe);
       setSecondsLeft((prev) => (prev !== remSec ? remSec : prev));
 
+      if (loadingEndAtRef.current !== null) {
+        const remLoad = Math.max(0, Math.ceil((loadingEndAtRef.current - Date.now()) / 1000));
+        setLoadingSecondsLeft((prev) => (prev !== remLoad ? remLoad : prev));
+        if (remLoad <= 0) {
+          loadingEndAtRef.current = null;
+          setIsScanning(false);
+          setLocalSignal((prev) =>
+            prev && prev.decision !== 'NO_SIGNAL'
+              ? { ...prev, suggestedExpiry: timeframe }
+              : buildFallbackDirectionalSignal(
+                  activeSignalRef.current,
+                  timeframe,
+                  activePairRef.current,
+                  currentPriceRef.current
+                )
+          );
+        }
+      }
+
       const currentBucket = getCurrentCandleId(timeframe);
       if (currentBucket !== lastCandleBucketRef.current) {
         lastCandleBucketRef.current = currentBucket;
-        // New 30s / 1m / 5m bar opened -> run brief LOADING motion & refresh vector for new candle
-        if (scanTimerRef.current) {
-          clearTimeout(scanTimerRef.current);
+        // Start calibrated LOADING window on new candle boundary only if not already counting down
+        if (loadingEndAtRef.current === null) {
+          beginLoadingWindow(timeframe);
         }
-        setIsScanning(true);
-        onScanSignalRef.current();
-        scanTimerRef.current = setTimeout(() => {
-          setIsScanning(false);
-        }, 1250);
       }
     }, 250);
 
@@ -293,21 +325,7 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
     const targetTf = overrideTf || timeframe;
     lastCandleBucketRef.current = getCurrentCandleId(targetTf);
     setSecondsLeft(getRealtimeCandleSeconds(targetTf));
-
-    if (scanTimerRef.current) {
-      clearTimeout(scanTimerRef.current);
-    }
-    setIsScanning(true);
-    onScanSignal();
-
-    scanTimerRef.current = setTimeout(() => {
-      setIsScanning(false);
-      setLocalSignal((prev) =>
-        prev && prev.decision !== 'NO_SIGNAL'
-          ? { ...prev, suggestedExpiry: targetTf }
-          : buildFallbackDirectionalSignal(activeSignal, targetTf, activePair, currentPrice)
-      );
-    }, 1350);
+    beginLoadingWindow(targetTf);
   };
 
   const handleSelectAsset = (pairName: string) => {
@@ -345,6 +363,10 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
   const isSignalActive = Boolean(localSignal && localSignal.decision !== 'NO_SIGNAL' && !isScanning);
   const isCall = localSignal?.decision === 'CALL';
   const progressRatio = Math.max(0, Math.min(1, secondsLeft / (totalBarSeconds || 60)));
+  const loadingProgressRatio =
+    loadingTotalSeconds > 0
+      ? Math.max(0, Math.min(1, loadingSecondsLeft / loadingTotalSeconds))
+      : 0;
   const strokeDashoffsetVal = DIAL_CIRCUMFERENCE * (1 - progressRatio);
 
   const isUserLoggedIn = !!currentUser;
@@ -875,11 +897,11 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Synchronized Timeframe Next-Bar Progress + Fluid Shimmer */}
+                    {/* Calibrated Timeframe LOADING Progress + Fluid Shimmer */}
                     <div className="w-36 h-1.5 rounded-full bg-slate-800/90 overflow-hidden relative">
                       <div
                         className="h-full bg-gradient-to-r from-sky-500 to-indigo-400 rounded-full transition-all duration-300 ease-linear"
-                        style={{ width: `${Math.round(progressRatio * 100)}%` }}
+                        style={{ width: `${Math.round(loadingProgressRatio * 100)}%` }}
                       />
                       <motion.div
                         animate={{ x: ['-100%', '100%'] }}
@@ -888,10 +910,17 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
                       />
                     </div>
 
-                    <p className="text-xs font-mono text-slate-400 tabular-nums">
-                      Next Bar ({timeframe}) ·{' '}
-                      <strong className="text-white">{formatCandleTimer(secondsLeft)}</strong>
-                    </p>
+                    <div className="space-y-0.5 tabular-nums">
+                      <p className="text-xs font-mono text-slate-300">
+                        Loading ({timeframe}) ·{' '}
+                        <strong className="text-white font-black">
+                          {formatCandleTimer(loadingSecondsLeft)}
+                        </strong>
+                      </p>
+                      <p className="text-[10px] font-mono text-slate-500">
+                        Window {loadingRange.label} · Candle {formatCandleTimer(secondsLeft)}
+                      </p>
+                    </div>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -900,12 +929,14 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
 
           {/* 3. BOTTOM SCULPTED FLOATING CONTROL DOCK (rounded-[32px]) */}
           <div className="w-full bg-slate-900/95 border border-slate-800 rounded-[32px] p-3.5 shadow-xl space-y-3">
-            {/* Synchronized Next Bar & Candle Time Telemetry Strip */}
+            {/* Synchronized Loading Window & Candle Time Telemetry Strip */}
             <div className="px-1.5 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
                 <span className="text-slate-400">
-                  Next Bar · <strong className="text-sky-300">{timeframe}</strong> (
-                  {formatCandleTimer(totalBarSeconds)})
+                  Loading (<strong className="text-sky-300">{timeframe}</strong>) ·{' '}
+                  <strong className="text-sky-200 font-bold">
+                    {!isSignalActive ? formatCandleTimer(loadingSecondsLeft) : loadingRange.label}
+                  </strong>
                 </span>
                 <span className="text-slate-300">
                   Candle Time ·{' '}
@@ -921,7 +952,9 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
                       ? 'bg-gradient-to-r from-sky-400 to-indigo-400'
                       : 'bg-gradient-to-r from-amber-400 to-purple-400'
                   }`}
-                  style={{ width: `${Math.round(progressRatio * 100)}%` }}
+                  style={{
+                    width: `${Math.round((!isSignalActive ? loadingProgressRatio : progressRatio) * 100)}%`,
+                  }}
                 />
               </div>
             </div>
@@ -965,10 +998,14 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
               type="button"
               onClick={() => triggerScan()}
               disabled={isScanning}
-              className="w-full min-h-[48px] px-5 rounded-full bg-gradient-to-r from-sky-500 via-indigo-600 to-sky-500 hover:from-sky-400 hover:to-indigo-500 text-white text-xs sm:text-sm font-black tracking-wide flex items-center justify-center gap-2 shadow-lg transition cursor-pointer active:scale-98 disabled:opacity-60 whitespace-nowrap"
+              className="w-full min-h-[48px] px-5 rounded-full bg-gradient-to-r from-sky-500 via-indigo-600 to-sky-500 hover:from-sky-400 hover:to-indigo-500 text-white text-xs sm:text-sm font-black tracking-wide flex items-center justify-center gap-2 shadow-lg transition cursor-pointer active:scale-98 disabled:opacity-60 whitespace-nowrap tabular-nums"
             >
               <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
-              <span>{isScanning ? `LOADING (${timeframe})...` : 'Sync Next Orbital Vector'}</span>
+              <span>
+                {isScanning
+                  ? `LOADING (${timeframe}) · ${formatCandleTimer(loadingSecondsLeft)}`
+                  : 'Sync Next Orbital Vector'}
+              </span>
             </button>
           </div>
 

@@ -13,6 +13,7 @@ export const StrategyEngineView: React.FC<StrategyEngineViewProps> = ({
   setFlags,
   currentPrice,
 }) => {
+  const [selectedTfView, setSelectedTfView] = useState<'30s' | '1m' | '5m'>('1m');
   const [activePreset, setActivePreset] = useState<string>('precision_reversal_pro');
   const [backtestRunning, setBacktestRunning] = useState<boolean>(false);
   const [backtestResults, setBacktestResults] = useState<{
@@ -28,6 +29,37 @@ export const StrategyEngineView: React.FC<StrategyEngineViewProps> = ({
     winRate: 94,
     profit: +868.00,
   });
+
+  const tfProfiles = {
+    '30s': {
+      title: '⚡ 30S TURBO MICRO-SCALPING ENGINE',
+      desc: 'Calibrated for fast 30-second bars: EMA 5/13 micro-cross, RSI(7) (<32 / >68) bounce, Bollinger (14, 1.8), and strict >2.4x ATR spike exhaustion protection.',
+      expiryBadge: '30s Expiry (2–3s Open Window)',
+      chartBadge: 'Loading Window: 30s–20s',
+      emaLabel: 'EMA 5 / EMA 13 / EMA 21',
+      rsiLabel: 'RSI (7) (<32 / >68)',
+      bbLabel: 'Bollinger (14, 1.8)',
+    },
+    '1m': {
+      title: '🔥 1M PRECISION REVERSAL & PULLBACK ENGINE',
+      desc: 'Calibrated for 1-minute bars: Bollinger Bands (20,2) outer rejection, RSI(7) (<30 / >70) curl, EMA 5/10/21 alignment, Key S/R & 10-Candle Trend Protection.',
+      expiryBadge: '1m Expiry (60s Standard)',
+      chartBadge: 'Loading Window: 1m–40s',
+      emaLabel: 'EMA 5 / EMA 10 / EMA 21',
+      rsiLabel: 'RSI (7) (<30 / >70)',
+      bbLabel: 'Bollinger (20, 2.0)',
+    },
+    '5m': {
+      title: '🏛️ 5M MACRO STRUCTURE & INSTITUTIONAL ENGINE',
+      desc: 'Calibrated for 5-minute swings: EMA 20/50 macro bias, 10-Candle BOS/Order Block flow, RSI(14) (<38 / >62) structural pullbacks, and Bollinger (20, 2.2).',
+      expiryBadge: '5m Expiry (300s Swing)',
+      chartBadge: 'Loading Window: 4m–3:30s',
+      emaLabel: 'EMA 10 / EMA 20 / EMA 50',
+      rsiLabel: 'RSI (14) (<38 / >62)',
+      bbLabel: 'Bollinger (20, 2.2)',
+    },
+  };
+  const activeProfile = tfProfiles[selectedTfView];
 
   const toggleFlag = (key: keyof StrategyFlags) => {
     setFlags((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -102,38 +134,75 @@ export const StrategyEngineView: React.FC<StrategyEngineViewProps> = ({
   };
 
   const scoringPillars = [
-    { key: 'bollingerExtreme', label: '① Bollinger Bands (20, 2) Extreme', maxPts: 20, desc: 'Price touches/pierces upper or lower outer band indicating extreme deviation' },
-    { key: 'rsiReversal', label: '② RSI (7) Reversal (30/70)', maxPts: 15, desc: 'RSI 7 < 30 turning up for CALL, or RSI 7 > 70 turning down for PUT' },
-    { key: 'emaAlignment', label: '③ EMA 5 / EMA 10 / EMA 21 Alignment', maxPts: 20, desc: 'EMA 5 crossing EMA 10 in direction of reversal and aligned relative to EMA 21' },
-    { key: 'supportResistance', label: '④ Support & Resistance / EMA 21 Level', maxPts: 15, desc: 'Confluence with horizontal Key Support/Resistance or dynamic EMA 21 bounce' },
-    { key: 'candleConfirmation', label: '⑤ Candlestick Confirmation', maxPts: 15, desc: 'Bullish/Bearish rejection wick (pinbar), engulfing candle, or solid close' },
+    { key: 'bollingerExtreme', label: `① ${activeProfile.bbLabel} Extreme`, maxPts: 20, desc: 'Price touches/pierces upper or lower outer band indicating extreme deviation' },
+    { key: 'rsiReversal', label: `② ${activeProfile.rsiLabel} Reversal`, maxPts: 15, desc: 'RSI hook & directional curl confirming exhaustion or pullback continuation' },
+    { key: 'emaAlignment', label: `③ ${activeProfile.emaLabel} Alignment`, maxPts: 20, desc: 'Fast/Mid/Slow EMA trend alignment protecting against counter-trend traps' },
+    { key: 'supportResistance', label: '④ Support & Resistance / Order Block', maxPts: 15, desc: 'Confluence with horizontal Key Support/Resistance or dynamic EMA bounce' },
+    { key: 'candleConfirmation', label: '⑤ 10-Candle & Wick Confirmation', maxPts: 15, desc: 'Bullish/Bearish rejection wick (pinbar), engulfing candle, or solid close' },
     { key: 'volumeFilter', label: '⑥ Volume 10 Confirmation', maxPts: 10, desc: 'Volume 10 period expansion confirming organic institutional momentum' },
-    { key: 'volatilityFilter', label: '⑦ Volatility Filter (No Squeeze)', maxPts: 5, desc: 'Filters out tight squeezed Bollinger bands and flat dead consolidation' },
+    { key: 'volatilityFilter', label: '⑦ Volatility & Spike Guard', maxPts: 5, desc: 'Filters out tight flat squeezes and abnormal vertical exhaustion spikes' },
   ];
 
   return (
     <div className="space-y-6">
-      {/* Top Hero Banner */}
-      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="p-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400">
-              <Flame className="w-5 h-5" />
-            </span>
-            <h2 className="text-base font-black text-slate-100">
-              🔥 1M PRECISION REVERSAL SYSTEM 🔥
-            </h2>
+      {/* Top Hero Banner with 30s / 1m / 5m Strategy Switcher */}
+      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="p-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400">
+                <Flame className="w-5 h-5" />
+              </span>
+              <h2 className="text-base font-black text-slate-100">
+                {activeProfile.title}
+              </h2>
+            </div>
+            <p className="text-xs text-slate-400 mt-1 max-w-2xl">
+              {activeProfile.desc}
+            </p>
           </div>
-          <p className="text-xs text-slate-400 mt-1 max-w-2xl">
-            A Smart Multi-Confirmation Strategy for 1-Minute Trading. Eliminates single-indicator false signals by evaluating Bollinger Bands (20,2), RSI 7 (30/70), EMA 5/10/21 alignment, Key S/R, Candlestick confirmation, and Volume 10 filters.
-          </p>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 font-mono text-xs">
+              {(['30s', '1m', '5m'] as const).map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setSelectedTfView(tf)}
+                  className={`px-3 py-1.5 rounded-lg font-black transition cursor-pointer ${
+                    selectedTfView === tf
+                      ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {tf.toUpperCase()}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-3 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+              <Clock className="w-4 h-4 text-emerald-400" />
+              <div className="text-xs">
+                <div className="font-semibold text-slate-200">{activeProfile.expiryBadge}</div>
+                <div className="text-[10px] text-cyan-400 font-mono">{activeProfile.chartBadge}</div>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center gap-3 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
-          <Clock className="w-4 h-4 text-emerald-400" />
-          <div className="text-xs">
-            <div className="font-semibold text-slate-200">1M Expiry Time (60s)</div>
-            <div className="text-[10px] text-slate-400 font-mono">1-Minute Candlestick Chart</div>
+        {/* 30s / 1m / 5m Timeframe Quick Matrix */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-800/80 text-xs font-mono">
+          <div className={`p-3 rounded-xl border cursor-pointer transition ${selectedTfView === '30s' ? 'bg-cyan-950/30 border-cyan-500/50' : 'bg-slate-950/60 border-slate-800'}`} onClick={() => setSelectedTfView('30s')}>
+            <div className="font-black text-cyan-400">⚡ 30S TURBO SCALP</div>
+            <div className="text-[10px] text-slate-300 mt-1">EMA 5/13 · RSI(7) 32/68 · BB (14,1.8) · Spike Guard &lt;2.4x ATR</div>
+          </div>
+          <div className={`p-3 rounded-xl border cursor-pointer transition ${selectedTfView === '1m' ? 'bg-emerald-950/30 border-emerald-500/50' : 'bg-slate-950/60 border-slate-800'}`} onClick={() => setSelectedTfView('1m')}>
+            <div className="font-black text-emerald-400">🔥 1M PRECISION REVERSAL</div>
+            <div className="text-[10px] text-slate-300 mt-1">EMA 5/10/21 · RSI(7) 30/70 · BB (20,2) · S/R Pinbar &amp; Pullbacks</div>
+          </div>
+          <div className={`p-3 rounded-xl border cursor-pointer transition ${selectedTfView === '5m' ? 'bg-indigo-950/30 border-indigo-500/50' : 'bg-slate-950/60 border-slate-800'}`} onClick={() => setSelectedTfView('5m')}>
+            <div className="font-black text-indigo-400">🏛️ 5M MACRO STRUCTURE</div>
+            <div className="text-[10px] text-slate-300 mt-1">EMA 10/20/50 · RSI(14) 38/62 · BB (20,2.2) · OB &amp; BOS Flow</div>
           </div>
         </div>
       </div>
