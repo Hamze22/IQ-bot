@@ -477,6 +477,55 @@ export default function App() {
   const botStatusRef = useRef(botStatus);
   botStatusRef.current = botStatus;
 
+  const [overlayMaxTrades, setOverlayMaxTrades] = useState<number>(() => {
+    try {
+      const saved = parseInt(localStorage.getItem('po_overlay_max_trades_v1') || '', 10);
+      return !isNaN(saved) && saved >= 0 ? saved : 10;
+    } catch {
+      return 10;
+    }
+  });
+  const [overlaySessionTrades, setOverlaySessionTrades] = useState<number>(() => {
+    try {
+      const saved = parseInt(localStorage.getItem('po_overlay_session_trades_v1') || '', 10);
+      return !isNaN(saved) && saved >= 0 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const overlayMaxTradesRef = useRef(overlayMaxTrades);
+  overlayMaxTradesRef.current = overlayMaxTrades;
+  const overlaySessionTradesRef = useRef(overlaySessionTrades);
+  overlaySessionTradesRef.current = overlaySessionTrades;
+
+  const updateOverlayMaxTrades = useCallback((nextMax: number) => {
+    const safeMax = Number.isFinite(nextMax) ? Math.max(0, Math.round(nextMax)) : 0;
+    overlayMaxTradesRef.current = safeMax;
+    setOverlayMaxTrades(safeMax);
+    try {
+      localStorage.setItem('po_overlay_max_trades_v1', String(safeMax));
+      const winChrome = (window as any).chrome;
+      if (winChrome?.storage?.local) {
+        winChrome.storage.local.set({ poMaxTradesLimit: safeMax });
+      }
+    } catch (e) {}
+    if (safeMax > 0 && overlaySessionTradesRef.current >= safeMax && botStatusRef.current === 'RUNNING') {
+      setBotStatus('STOPPED');
+    }
+  }, []);
+
+  const resetOverlaySessionTrades = useCallback(() => {
+    overlaySessionTradesRef.current = 0;
+    setOverlaySessionTrades(0);
+    try {
+      localStorage.setItem('po_overlay_session_trades_v1', '0');
+      const winChrome = (window as any).chrome;
+      if (winChrome?.storage?.local) {
+        winChrome.storage.local.set({ poSessionTradesCount: 0 });
+      }
+    } catch (e) {}
+  }, []);
+
   // 24H Auto-Reset Trade Performance Stats
   const [lastResetTime, setLastResetTime] = useState<number>(() => {
     try {
@@ -720,9 +769,15 @@ export default function App() {
     const isUnderCooldown = currentCandleId < cooldownUntilCandleIdRef.current;
     setIsCooldownActive(isUnderCooldown);
 
+    const maxLimitReached = overlayMaxTradesRef.current > 0 && overlaySessionTradesRef.current >= overlayMaxTradesRef.current;
+    if (maxLimitReached && botStatusRef.current === 'RUNNING') {
+      setBotStatus('STOPPED');
+    }
+
     if (!forceRefresh && lastEvaluatedCandleIdRef.current === currentCandleId && activeSignalRef.current) {
-      // If bot is running and hasn't traded this candle yet, attempt auto execution only if NOT in cooldown
+      // If bot is running and hasn't traded this candle yet, attempt auto execution only if NOT in cooldown and under max trades
       if (
+        !maxLimitReached &&
         botStatusRef.current === 'RUNNING' &&
         !isUnderCooldown &&
         lastExecutedTradeCandleIdRef.current !== currentCandleId &&
@@ -780,8 +835,13 @@ export default function App() {
       setActiveSignal(fullSig);
       setSignals((prev) => [fullSig, ...prev.slice(0, 19)]);
 
-      // 🤖 Automatic Trade Execution when Bot is RUNNING and NOT in Cooldown (1 Trade / 2 Candles)
+      // 🤖 Automatic Trade Execution when Bot is RUNNING, NOT in Cooldown, and under max trades limit
+      const limitReachedAfterFetch = overlayMaxTradesRef.current > 0 && overlaySessionTradesRef.current >= overlayMaxTradesRef.current;
+      if (limitReachedAfterFetch && botStatusRef.current === 'RUNNING') {
+        setBotStatus('STOPPED');
+      }
       if (
+        !limitReachedAfterFetch &&
         botStatusRef.current === 'RUNNING' &&
         !isUnderCooldown &&
         lastExecutedTradeCandleIdRef.current !== currentCandleId &&
@@ -892,6 +952,13 @@ export default function App() {
       return;
     }
 
+    if (overlayMaxTradesRef.current > 0 && overlaySessionTradesRef.current >= overlayMaxTradesRef.current) {
+      if (botStatusRef.current === 'RUNNING') {
+        setBotStatus('STOPPED');
+      }
+      return;
+    }
+
     const tradePair = customPair || activePairRef.current;
     const curSettings = settingsRef.current;
     const curTf = timeframeRef.current || curSettings.expiryTime;
@@ -921,6 +988,20 @@ export default function App() {
     };
 
     setActivePositions((prev) => [newPos, ...prev]);
+
+    const nextCount = overlaySessionTradesRef.current + 1;
+    overlaySessionTradesRef.current = nextCount;
+    setOverlaySessionTrades(nextCount);
+    try {
+      localStorage.setItem('po_overlay_session_trades_v1', String(nextCount));
+      const winChrome = (window as any).chrome;
+      if (winChrome?.storage?.local) {
+        winChrome.storage.local.set({ poSessionTradesCount: nextCount });
+      }
+    } catch (e) {}
+    if (overlayMaxTradesRef.current > 0 && nextCount >= overlayMaxTradesRef.current) {
+      setBotStatus('STOPPED');
+    }
     // Order notification and sound removed per user request
   }, [currentUser]);
 
@@ -1042,6 +1123,7 @@ export default function App() {
             settings={settings}
             setSettings={setSettings}
             trades={trades}
+            currentUser={currentUser}
             onManualTrade={executeManualTrade}
             onOpenPaymentModal={() => setIsPaymentModalOpen(true)}
             showScanningZone={true}
@@ -1173,6 +1255,10 @@ export default function App() {
                 setCurrentUser(null);
               }}
               showScanningZone={true}
+              maxTradesLimit={overlayMaxTrades}
+              sessionTradesCount={overlaySessionTrades}
+              onChangeMaxTradesLimit={updateOverlayMaxTrades}
+              onResetSessionTrades={resetOverlaySessionTrades}
             />
           </div>
         )}

@@ -65,6 +65,10 @@ interface PocketOptionWebSimulatorProps {
   onLogout?: () => void;
   onOpenDashboard?: () => void;
   showScanningZone?: boolean;
+  maxTradesLimit?: number;
+  sessionTradesCount?: number;
+  onChangeMaxTradesLimit?: (limit: number) => void;
+  onResetSessionTrades?: () => void;
 }
 
 export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> = ({
@@ -94,6 +98,10 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
   onLogout,
   onOpenDashboard,
   showScanningZone = false,
+  maxTradesLimit,
+  sessionTradesCount,
+  onChangeMaxTradesLimit,
+  onResetSessionTrades,
 }) => {
   const activeUser = authService.getCurrentUser() || currentUser;
   const isAdmin = isAdminEmail(activeUser?.email);
@@ -102,6 +110,134 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
   const [loadingTotalSec, setLoadingTotalSec] = useState<number>(() => getLoadingRangeSeconds(timeframe).maxSec);
   const loadingEndAtRef = useRef<number | null>(null);
   const [isVerifyModalOpen, setIsVerifyModalOpen] = useState<boolean>(false);
+
+  // One-Time First-Install Overlay License Activation Gate
+  const [isOverlayLicensed, setIsOverlayLicensed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('po_overlay_license_activated_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [licenseInput, setLicenseInput] = useState<string>('');
+  const [licenseError, setLicenseError] = useState<string>('');
+  const [isVerifyingLicense, setIsVerifyingLicense] = useState<boolean>(false);
+
+  // Local fallback state for max trades if caller doesn't pass props
+  const [localMaxTrades, setLocalMaxTrades] = useState<number>(() => {
+    try {
+      const saved = parseInt(localStorage.getItem('po_overlay_max_trades_v1') || '', 10);
+      return !isNaN(saved) && saved >= 0 ? saved : 10;
+    } catch {
+      return 10;
+    }
+  });
+  const [localSessionTrades, setLocalSessionTrades] = useState<number>(() => {
+    try {
+      const saved = parseInt(localStorage.getItem('po_overlay_session_trades_v1') || '', 10);
+      return !isNaN(saved) && saved >= 0 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  const effectiveMaxTrades = typeof maxTradesLimit === 'number' ? maxTradesLimit : localMaxTrades;
+  const effectiveSessionTrades = typeof sessionTradesCount === 'number' ? sessionTradesCount : localSessionTrades;
+  const isMaxTradesReached = effectiveMaxTrades > 0 && effectiveSessionTrades >= effectiveMaxTrades;
+  const [copiedHudLicense, setCopiedHudLicense] = useState(false);
+
+  const handleSetMaxTrades = (nextMax: number) => {
+    const safe = Number.isFinite(nextMax) ? Math.max(0, Math.round(nextMax)) : 0;
+    if (onChangeMaxTradesLimit) {
+      onChangeMaxTradesLimit(safe);
+    } else {
+      setLocalMaxTrades(safe);
+      try {
+        localStorage.setItem('po_overlay_max_trades_v1', String(safe));
+      } catch {}
+      if (safe > 0 && effectiveSessionTrades >= safe && botStatus === 'RUNNING') {
+        setBotStatus('STOPPED');
+      }
+    }
+  };
+
+  const handleResetMaxTrades = () => {
+    if (onResetSessionTrades) {
+      onResetSessionTrades();
+    } else {
+      setLocalSessionTrades(0);
+      try {
+        localStorage.setItem('po_overlay_session_trades_v1', '0');
+      } catch {}
+    }
+  };
+
+  const handleGuardedManualTrade = (type: 'CALL' | 'PUT') => {
+    if (!isOverlayLicensed) return;
+    if (isMaxTradesReached) {
+      if (botStatus === 'RUNNING') setBotStatus('STOPPED');
+      showSafeToast(`🛑 Max Trades limit (${effectiveSessionTrades}/${effectiveMaxTrades}) reached! Click ↺ to reset.`, 'error');
+      return;
+    }
+    if (!onResetSessionTrades) {
+      const next = localSessionTrades + 1;
+      setLocalSessionTrades(next);
+      try {
+        localStorage.setItem('po_overlay_session_trades_v1', String(next));
+      } catch {}
+      if (effectiveMaxTrades > 0 && next >= effectiveMaxTrades && botStatus === 'RUNNING') {
+        setBotStatus('STOPPED');
+      }
+    }
+    onManualTrade(type);
+  };
+
+  const handleToggleBotWithLimit = () => {
+    if (!isOverlayLicensed) return;
+    if (botStatus === 'RUNNING') {
+      setBotStatus('STOPPED');
+      try { playSoundAlert('stop'); } catch {}
+    } else {
+      if (activeUser && activeUser.status === 'REJECTED') {
+        showSafeToast('🔒 ACCESS DENIED: Account has been rejected by Admin.', 'error');
+        return;
+      }
+      if (isMaxTradesReached) {
+        showSafeToast(`🛑 Max Trades (${effectiveSessionTrades}/${effectiveMaxTrades}) reached. Reset counter (↺) or increase limit first.`, 'error');
+        return;
+      }
+      setBotStatus('RUNNING');
+      try { playSoundAlert('start'); } catch {}
+    }
+  };
+
+  const handleActivateOverlayLicense = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const clean = licenseInput.trim().toUpperCase();
+    if (clean.length < 6) {
+      setLicenseError('Enter a valid License Number (e.g. PO-VIP1-2026-8899)');
+      return;
+    }
+    setIsVerifyingLicense(true);
+    setLicenseError('');
+    try {
+      const res = await authService.verifyLicenseKey(clean);
+      if (res.valid) {
+        try {
+          localStorage.setItem('po_overlay_license_activated_v1', 'true');
+          localStorage.setItem('po_overlay_license_key_v1', clean);
+        } catch {}
+        setIsOverlayLicensed(true);
+        setLicenseInput('');
+      } else {
+        setLicenseError(res.error || 'Invalid or revoked License Number.');
+      }
+    } catch {
+      setLicenseError('Could not verify license key right now.');
+    } finally {
+      setIsVerifyingLicense(false);
+    }
+  };
 
   const totalBarSec = getTimeframeSeconds(timeframe);
   const loadingRange = getLoadingRangeSeconds(timeframe);
@@ -242,7 +378,17 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
   // Unified Mouse & Touch drag start so overlay can move to any side on Mobile and PC
   const beginDrag = (clientX: number, clientY: number, target: EventTarget | null) => {
     const el = target as HTMLElement | null;
-    if (el && (el.tagName === 'BUTTON' || el.closest('button'))) return false;
+    if (
+      el &&
+      (el.tagName === 'BUTTON' ||
+        el.tagName === 'INPUT' ||
+        el.tagName === 'TEXTAREA' ||
+        el.tagName === 'SELECT' ||
+        el.tagName === 'LABEL' ||
+        el.closest('button, input, textarea, select, label'))
+    ) {
+      return false;
+    }
     let minDx = -500;
     let maxDx = 500;
     let minDy = -350;
@@ -490,9 +636,31 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                 {activePair}
               </span>
               {overlayDeviceMode === 'pc' && (
-                <span className="flex items-center gap-1 px-1.5 py-0.2 rounded text-[7.5px] font-mono font-black border border-emerald-500/40 bg-emerald-500/20 text-emerald-400 shrink-0">
-                  <span className={`w-1.5 h-1.5 rounded-full ${botStatus === 'RUNNING' ? 'bg-emerald-400 animate-ping' : 'bg-slate-500'}`} />
-                  {botStatus === 'RUNNING' ? 'LIVE' : 'OFF'}
+                <span
+                  className={`flex items-center gap-1 px-1.5 py-0.2 rounded text-[7.5px] font-mono font-black border shrink-0 ${
+                    !isOverlayLicensed
+                      ? 'border-amber-500/40 bg-amber-500/20 text-amber-300'
+                      : isMaxTradesReached && botStatus !== 'RUNNING'
+                      ? 'border-rose-500/40 bg-rose-500/20 text-rose-400'
+                      : 'border-emerald-500/40 bg-emerald-500/20 text-emerald-400'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      !isOverlayLicensed
+                        ? 'bg-amber-400'
+                        : botStatus === 'RUNNING'
+                        ? 'bg-emerald-400 animate-ping'
+                        : 'bg-rose-500'
+                    }`}
+                  />
+                  {!isOverlayLicensed
+                    ? 'LOCKED'
+                    : isMaxTradesReached && botStatus !== 'RUNNING'
+                    ? 'MAX'
+                    : botStatus === 'RUNNING'
+                    ? 'LIVE'
+                    : 'OFF'}
                 </span>
               )}
             </div>
@@ -575,6 +743,42 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
           {/* Content (Hidden if Minimized) */}
           {!isMinimized && (
             <>
+              {!isOverlayLicensed ? (
+                /* 🔑 ONE-TIME FIRST-INSTALL LICENSE ACTIVATION GATE */
+                <form
+                  onSubmit={handleActivateOverlayLicense}
+                  className="bg-slate-900/95 border border-amber-500/50 rounded-xl p-2.5 space-y-2 text-center"
+                >
+                  <div className="flex items-center justify-center gap-1.5 text-[10px] font-mono font-black text-amber-300">
+                    <Key className="w-3.5 h-3.5 text-amber-400" />
+                    <span>LICENSE ACTIVATION</span>
+                  </div>
+                  <p className="text-[8.5px] text-slate-300 leading-snug">
+                    First-time install: enter your License Number once to unlock the overlay.
+                  </p>
+                  <input
+                    type="text"
+                    value={licenseInput}
+                    onChange={(e) => setLicenseInput(e.target.value.toUpperCase())}
+                    placeholder="PO-XXXX-XXXX-XXXX"
+                    autoComplete="off"
+                    className="w-full px-2 py-1.5 bg-slate-950 border border-cyan-500/40 rounded-lg text-[10px] font-mono font-black text-center text-white uppercase tracking-wider outline-none focus:border-amber-400 select-text"
+                  />
+                  {licenseError && (
+                    <div className="text-[8px] font-mono font-bold text-rose-400">
+                      ❌ {licenseError}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={isVerifyingLicense}
+                    className="w-full py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-60 text-slate-950 font-black text-[10px] rounded-lg transition cursor-pointer"
+                  >
+                    {isVerifyingLicense ? '⏳ VERIFYING...' : '🔓 ACTIVATE OVERLAY'}
+                  </button>
+                </form>
+              ) : (
+                <>
               {/* Live Screen Balance Auto-Sync Bar (PC & Mobile, also draggable) */}
               <div
                 onMouseDown={handleMouseDown}
@@ -607,7 +811,9 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                 {/* Compact Signal Pill */}
                 <div
                   className={`px-2 py-1.5 rounded-lg border text-center font-mono ${
-                    isOverlayLoading
+                    isMaxTradesReached && botStatus !== 'RUNNING'
+                      ? 'bg-rose-950/85 border-rose-500/80 text-rose-300'
+                      : isOverlayLoading
                       ? 'bg-cyan-950/60 border-cyan-500/60 text-cyan-300'
                       : decision === 'CALL'
                       ? 'bg-emerald-950/80 border-emerald-500/70 text-emerald-300'
@@ -617,7 +823,9 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   }`}
                 >
                   <div className="text-xs font-black tracking-wide tabular-nums">
-                    {isOverlayLoading
+                    {isMaxTradesReached && botStatus !== 'RUNNING'
+                      ? `🛑 MAX ${effectiveSessionTrades}/${effectiveMaxTrades}`
+                      : isOverlayLoading
                       ? `⏳ ${formatCandleTimer(loadingSecondsLeft)}`
                       : decision === 'CALL'
                       ? `▲ UP (${confidence || 94}%)`
@@ -671,24 +879,84 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   </div>
                 </div>
 
-                {/* Essential UP / DOWN + Start/Stop Only */}
+                {/* Essential UP / DOWN + Max Trades + Start/Stop */}
                 <div className="grid grid-cols-2 gap-1">
                   <button
-                    onClick={() => onManualTrade('CALL')}
+                    onClick={() => handleGuardedManualTrade('CALL')}
                     className="py-1.5 px-1.5 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-[10px] rounded-lg transition cursor-pointer font-mono"
                   >
                     ▲ UP
                   </button>
                   <button
-                    onClick={() => onManualTrade('PUT')}
+                    onClick={() => handleGuardedManualTrade('PUT')}
                     className="py-1.5 px-1.5 bg-rose-500 hover:bg-rose-400 active:scale-95 text-white font-black text-[10px] rounded-lg transition cursor-pointer font-mono"
                   >
                     ▼ DOWN
                   </button>
                 </div>
 
+                {/* Compact Max Trades Bar (Mobile) */}
+                <div
+                  className={`flex items-center justify-between px-1.5 py-1 rounded-lg border font-mono text-[8px] ${
+                    isMaxTradesReached
+                      ? 'bg-rose-950/60 border-rose-500/60'
+                      : 'bg-slate-900/90 border-amber-500/30'
+                  }`}
+                >
+                  <span className={`font-black ${isMaxTradesReached ? 'text-rose-300' : 'text-amber-300'}`}>
+                    MAX:
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSetMaxTrades(effectiveMaxTrades - 1)}
+                      className="w-4 h-4 bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded text-[9px] leading-none cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <div
+                      className={`flex items-center gap-0.5 px-1 py-0.2 rounded bg-slate-950 font-black border tabular-nums ${
+                        isMaxTradesReached ? 'border-rose-500/60 text-rose-400' : 'border-amber-500/30 text-amber-200'
+                      }`}
+                    >
+                      <span>{effectiveSessionTrades}/</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={effectiveMaxTrades}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const parsed = raw === '' ? 0 : parseInt(raw, 10);
+                          handleSetMaxTrades(isNaN(parsed) ? 0 : parsed);
+                        }}
+                        title="Max Trades (0 = Unlimited)"
+                        className="w-8 bg-transparent text-center font-mono font-black outline-none text-[8.5px]"
+                      />
+                      {effectiveMaxTrades === 0 && <span className="text-emerald-400 text-[9px]">∞</span>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSetMaxTrades(effectiveMaxTrades + 1)}
+                      className="w-4 h-4 bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded text-[9px] leading-none cursor-pointer"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetMaxTrades}
+                      title="Reset Trade Counter"
+                      className="px-1 h-4 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 font-black rounded text-[8px] leading-none cursor-pointer"
+                    >
+                      ↺
+                    </button>
+                  </div>
+                </div>
+
                 <button
-                  onClick={() => setBotStatus(botStatus === 'RUNNING' ? 'STOPPED' : 'RUNNING')}
+                  onClick={handleToggleBotWithLimit}
                   className={`w-full py-1 rounded-md font-black text-[9px] transition cursor-pointer ${
                     botStatus === 'RUNNING'
                       ? 'bg-rose-600/90 hover:bg-rose-500 text-white'
@@ -722,7 +990,11 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   </div>
 
                   <div className="text-sm font-black tracking-wider flex items-center justify-center gap-1 py-0.5 font-mono tabular-nums">
-                    {isOverlayLoading ? (
+                    {isMaxTradesReached && botStatus !== 'RUNNING' ? (
+                      <span className="text-rose-300 text-[11px]">
+                        🛑 MAX TRADES ({effectiveSessionTrades}/{effectiveMaxTrades}) STOPPED
+                      </span>
+                    ) : isOverlayLoading ? (
                       <span className="text-cyan-300 text-xs">
                         ⏳ LOADING ({timeframe}) · {formatCandleTimer(loadingSecondsLeft)}
                       </span>
@@ -816,22 +1088,70 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                   </button>
                 </div>
 
+                {/* 3.5 Max Trading Limit Control Bar */}
+                <div
+                  className={`flex items-center justify-between rounded-xl px-2 py-1.5 border font-mono text-[8px] ${
+                    isMaxTradesReached
+                      ? 'bg-rose-950/60 border-rose-500/60'
+                      : 'bg-slate-900/90 border-amber-500/30'
+                  }`}
+                >
+                  <span className={`font-black ${isMaxTradesReached ? 'text-rose-300' : 'text-amber-300'}`}>
+                    MAX TRADES:
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleSetMaxTrades(effectiveMaxTrades - 1)}
+                      className="w-4 h-4 bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded text-[10px] leading-none cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <div
+                      className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-950 font-black border tabular-nums ${
+                        isMaxTradesReached ? 'border-rose-500/60 text-rose-400' : 'border-amber-500/35 text-amber-200'
+                      }`}
+                    >
+                      <span>{effectiveSessionTrades} /</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={effectiveMaxTrades}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const parsed = raw === '' ? 0 : parseInt(raw, 10);
+                          handleSetMaxTrades(isNaN(parsed) ? 0 : parsed);
+                        }}
+                        title="Max Trades (0 = Unlimited)"
+                        className="w-10 bg-transparent text-center font-mono font-black outline-none text-[8.5px]"
+                      />
+                      {effectiveMaxTrades === 0 && <span className="text-emerald-400 text-[9px]">∞</span>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSetMaxTrades(effectiveMaxTrades + 1)}
+                      className="w-4 h-4 bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded text-[10px] leading-none cursor-pointer"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetMaxTrades}
+                      title="Reset Trade Counter"
+                      className="px-1.5 h-4 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 font-black rounded text-[9px] leading-none cursor-pointer"
+                    >
+                      ↺
+                    </button>
+                  </div>
+                </div>
+
                 {/* 4. Essential Action Buttons */}
                 <div className="space-y-1.5 pt-0.5">
                   <button
-                    onClick={() => {
-                      if (botStatus === 'RUNNING') {
-                        setBotStatus('STOPPED');
-                        try { playSoundAlert('stop'); } catch (e) {}
-                      } else {
-                        if (activeUser && activeUser.status === 'REJECTED') {
-                          showSafeToast('🔒 ACCESS DENIED: Account has been rejected by Admin.', 'error');
-                          return;
-                        }
-                        setBotStatus('RUNNING');
-                        try { playSoundAlert('start'); } catch (e) {}
-                      }
-                    }}
+                    onClick={handleToggleBotWithLimit}
                     className={`w-full py-1.5 rounded-lg font-black text-[11px] transition shadow cursor-pointer flex items-center justify-center gap-1.5 ${
                       botStatus === 'RUNNING'
                         ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/30'
@@ -843,13 +1163,13 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
 
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
-                      onClick={() => onManualTrade('CALL')}
+                      onClick={() => handleGuardedManualTrade('CALL')}
                       className="py-1.5 px-2 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-[10px] rounded-lg shadow transition flex items-center justify-center gap-1 cursor-pointer font-mono"
                     >
                       ▲ HIGHER (CALL)
                     </button>
                     <button
-                      onClick={() => onManualTrade('PUT')}
+                      onClick={() => handleGuardedManualTrade('PUT')}
                       className="py-1.5 px-2 bg-rose-500 hover:bg-rose-400 active:scale-95 text-white font-black text-[10px] rounded-lg shadow transition flex items-center justify-center gap-1 cursor-pointer font-mono"
                     >
                       ▼ LOWER (PUT)
@@ -912,12 +1232,37 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                     )}
 
                     {activeUser.status === 'ACTIVE' && (
-                      <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-lg p-1.5 text-[9px] text-emerald-200/90 flex items-center justify-between">
-                        <span className="flex items-center gap-1 font-semibold">
-                          <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                          <span>Auto-Trading Unlocked & Active</span>
-                        </span>
-                        <span className="text-[8px] text-emerald-400 font-mono font-bold">LIFETIME</span>
+                      <div className="space-y-1">
+                        <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-lg p-1.5 text-[9px] text-emerald-200/90 flex items-center justify-between">
+                          <span className="flex items-center gap-1 font-semibold">
+                            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                            <span>Auto-Trading Unlocked & Active</span>
+                          </span>
+                          <span className="text-[8px] text-emerald-400 font-mono font-bold">LIFETIME</span>
+                        </div>
+                        {(() => {
+                          const hudLicKey =
+                            activeUser.licenseKey ||
+                            (activeUser.email ? authService.getLicenseForUser(activeUser.email)?.licenseKey : '') ||
+                            '';
+                          if (!hudLicKey) return null;
+                          return (
+                            <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg px-2 py-1 flex items-center justify-between gap-1.5 text-[8.5px] font-mono">
+                              <span className="text-amber-300 font-black truncate">🔑 {hudLicKey}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(hudLicKey);
+                                  setCopiedHudLicense(true);
+                                  setTimeout(() => setCopiedHudLicense(false), 1800);
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-bold cursor-pointer shrink-0"
+                              >
+                                {copiedHudLicense ? '✓' : 'Copy'}
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
 
@@ -994,19 +1339,7 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
 
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => {
-                      if (botStatus === 'RUNNING') {
-                        setBotStatus('STOPPED');
-                        try { playSoundAlert('stop'); } catch (e) {}
-                      } else {
-                        if (activeUser && activeUser.status === 'REJECTED') {
-                          showSafeToast('🔒 ACCESS DENIED: Account has been rejected by Admin.', 'error');
-                          return;
-                        }
-                        setBotStatus('RUNNING');
-                        try { playSoundAlert('start'); } catch (e) {}
-                      }
-                    }}
+                    onClick={handleToggleBotWithLimit}
                     className={`px-3.5 py-1.5 rounded-lg font-black text-xs transition shadow-md cursor-pointer flex items-center gap-1.5 ${
                       botStatus === 'RUNNING'
                         ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/30'
@@ -1016,6 +1349,66 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                     <span>
                       {botStatus === 'RUNNING' ? '⏹ STOP BOT' : '▶ START BOT'}
                     </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Max Trading Limit Bar (Full HUD View) */}
+              <div
+                className={`flex items-center justify-between rounded-xl px-2.5 py-1.5 border font-mono text-[9px] ${
+                  isMaxTradesReached
+                    ? 'bg-rose-950/60 border-rose-500/60'
+                    : 'bg-slate-900/90 border-amber-500/30'
+                }`}
+              >
+                <span className={`font-black ${isMaxTradesReached ? 'text-rose-300' : 'text-amber-300'}`}>
+                  🛑 MAX TRADES LIMIT:
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSetMaxTrades(effectiveMaxTrades - 1)}
+                    className="w-5 h-5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded text-xs leading-none cursor-pointer"
+                  >
+                    -
+                  </button>
+                  <div
+                    className={`flex items-center gap-0.5 px-2 py-0.5 rounded bg-slate-950 font-black border tabular-nums ${
+                      isMaxTradesReached ? 'border-rose-500/60 text-rose-400' : 'border-amber-500/35 text-amber-200'
+                    }`}
+                  >
+                    <span>{effectiveSessionTrades} /</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={effectiveMaxTrades}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const parsed = raw === '' ? 0 : parseInt(raw, 10);
+                        handleSetMaxTrades(isNaN(parsed) ? 0 : parsed);
+                      }}
+                      title="Max Trades (0 = Unlimited)"
+                      className="w-11 bg-transparent text-center font-mono font-black outline-none text-[9.5px]"
+                    />
+                    {effectiveMaxTrades === 0 && <span className="text-emerald-400 text-[10px]">∞</span>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSetMaxTrades(effectiveMaxTrades + 1)}
+                    className="w-5 h-5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded text-xs leading-none cursor-pointer"
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetMaxTrades}
+                    title="Reset Trade Counter"
+                    className="px-1.5 h-5 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 font-black rounded text-[10px] leading-none cursor-pointer"
+                  >
+                    ↺
                   </button>
                 </div>
               </div>
@@ -1214,13 +1607,13 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
               {/* Action Buttons */}
               <div className="grid grid-cols-2 gap-2 pt-0.5">
                 <button
-                  onClick={() => onManualTrade('CALL')}
+                  onClick={() => handleGuardedManualTrade('CALL')}
                   className="py-2 px-3 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-xs rounded-xl shadow-lg shadow-emerald-500/20 transition flex items-center justify-center gap-1 cursor-pointer"
                 >
                   ▲ HIGHER (CALL)
                 </button>
                 <button
-                  onClick={() => onManualTrade('PUT')}
+                  onClick={() => handleGuardedManualTrade('PUT')}
                   className="py-2 px-3 bg-rose-500 hover:bg-rose-400 active:scale-95 text-white font-black text-xs rounded-xl shadow-lg shadow-rose-500/20 transition flex items-center justify-center gap-1 cursor-pointer"
                 >
                   ▼ LOWER (PUT)
@@ -1228,6 +1621,8 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
               </div>
             </>
             )}
+                </>
+              )}
             </>
           )}
         </div>

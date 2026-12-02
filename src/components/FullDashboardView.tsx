@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   BotStatus,
   ExecutionMode,
@@ -7,7 +7,10 @@ import {
   TradingSettings,
   Signal,
   Trade,
+  UserAccount,
+  isAdminEmail,
 } from '../types';
+import { authService } from '../services/authService';
 import { LiveChart } from './LiveChart';
 import {
   LayoutDashboard,
@@ -27,6 +30,9 @@ import {
   User,
   ArrowUpRight,
   Sparkles,
+  Key,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
 import { GeminiVerificationModal } from './GeminiVerificationModal';
@@ -52,6 +58,7 @@ interface FullDashboardViewProps {
   settings: TradingSettings;
   setSettings: React.Dispatch<React.SetStateAction<TradingSettings>>;
   trades: Trade[];
+  currentUser?: UserAccount | null;
   onOpenSettingsModal?: () => void;
   onOpenPaymentModal?: () => void;
   onManualTrade?: (type: 'CALL' | 'PUT') => void;
@@ -79,6 +86,7 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
   settings,
   setSettings,
   trades,
+  currentUser,
   onOpenSettingsModal,
   onOpenPaymentModal,
   onManualTrade,
@@ -86,6 +94,42 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
 }) => {
   const [activeSidebarNav, setActiveSidebarNav] = useState<string>('Dashboard');
   const [isVerifyModalOpen, setIsVerifyModalOpen] = useState<boolean>(false);
+  const [fetchedLicenseKey, setFetchedLicenseKey] = useState<string>('');
+  const [copiedLicense, setCopiedLicense] = useState<boolean>(false);
+
+  const isAdmin = isAdminEmail(currentUser?.email) || currentUser?.role === 'ADMIN';
+  const isApproved = Boolean(currentUser && (currentUser.status === 'ACTIVE' || currentUser.approved || isAdmin));
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!currentUser || !isApproved) {
+      setFetchedLicenseKey('');
+      return;
+    }
+    const localMatch = currentUser.email ? authService.getLicenseForUser(currentUser.email) : null;
+    const initial = currentUser.licenseKey || localMatch?.licenseKey || '';
+    if (initial) {
+      setFetchedLicenseKey(initial);
+    } else if (currentUser.email) {
+      authService.fetchMyLicense(currentUser.email).then((res) => {
+        if (!cancelled && res.success && res.licenseKey) {
+          setFetchedLicenseKey(res.licenseKey);
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.email, currentUser?.licenseKey, isApproved]);
+
+  const userLicenseKey = isApproved ? (currentUser?.licenseKey || fetchedLicenseKey || '') : '';
+
+  const handleCopyLicense = () => {
+    if (!userLicenseKey) return;
+    navigator.clipboard?.writeText(userLicenseKey).catch(() => {});
+    setCopiedLicense(true);
+    setTimeout(() => setCopiedLicense(false), 2000);
+  };
 
   // Chart data for performance overview
   let accum = 0;
@@ -173,8 +217,8 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
       <main className="flex-1 flex flex-col min-w-0 bg-slate-950">
         
         {/* Top Header Bar */}
-        <header className="h-16 bg-slate-900/80 border-b border-slate-800 px-5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+        <header className="min-h-16 py-2 bg-slate-900/80 border-b border-slate-800 px-4 sm:px-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <button className="p-2 text-slate-400 hover:text-slate-200 lg:hidden">
               ☰
             </button>
@@ -189,6 +233,30 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
               <span>PO Web Active (Auto-Sync)</span>
             </div>
+
+            {userLicenseKey && (
+              <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs">
+                <Key className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="font-mono font-black text-amber-200 select-all">{userLicenseKey}</span>
+                <button
+                  type="button"
+                  onClick={handleCopyLicense}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-bold transition cursor-pointer"
+                >
+                  {copiedLicense ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      <span className="text-emerald-300">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-3">

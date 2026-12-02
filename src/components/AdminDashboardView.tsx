@@ -31,6 +31,7 @@ import {
   Percent,
   Plus,
   Power,
+  Key,
 } from 'lucide-react';
 import { authService } from '../services/authService';
 import {
@@ -38,6 +39,7 @@ import {
   CryptoPaymentRequest,
   PromoCode,
   PromoDiscountType,
+  LicenseKey,
   OFFICIAL_USDT_TRC20_ADDRESS,
   SubscriptionPlan,
   AccountStatus,
@@ -46,7 +48,7 @@ import {
 } from '../types';
 import { IQBotLogo } from './IQBotLogo';
 
-type AdminTab = 'overview' | 'crypto' | 'cards' | 'users' | 'promos' | 'revenue';
+type AdminTab = 'overview' | 'crypto' | 'cards' | 'users' | 'promos' | 'licenses' | 'revenue';
 type UserFilterCategory = 'ALL' | 'ACTIVE' | 'PENDING' | 'UNPAID' | 'SUSPENDED';
 
 interface AdminDashboardViewProps {
@@ -62,6 +64,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [users, setUsers] = useState<UserAccount[]>(() => authService.getUsers());
   const [payments, setPayments] = useState<CryptoPaymentRequest[]>(() => authService.getPayments());
   const [promoCodes, setPromoCodes] = useState<PromoCode[]>(() => authService.getPromoCodes());
+  const [licenses, setLicenses] = useState<LicenseKey[]>(() => authService.getLicenses());
   
   // Search & Filters
   const [searchTerm, setSearchTerm] = useState('');
@@ -85,6 +88,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [promoDescription, setPromoDescription] = useState<string>('');
   const [promoFormError, setPromoFormError] = useState<string | null>(null);
 
+  // License Key Generator Form State
+  const [licenseKeyInput, setLicenseKeyInput] = useState<string>(() => authService.generateLicenseKeyCode());
+  const [licenseOwnerEmail, setLicenseOwnerEmail] = useState<string>('');
+  const [licenseMaxActivations, setLicenseMaxActivations] = useState<string>('1');
+  const [licenseNotes, setLicenseNotes] = useState<string>('');
+  const [licenseFormError, setLicenseFormError] = useState<string | null>(null);
+
   // Inspection Modal (Detailed User/Payment Review)
   const [inspectUser, setInspectUser] = useState<UserAccount | null>(null);
   const [inspectPayment, setInspectPayment] = useState<CryptoPaymentRequest | null>(null);
@@ -106,6 +116,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       setUsers(authService.getUsers());
       setPayments(authService.getPayments());
       setPromoCodes(authService.getPromoCodes());
+      setLicenses(authService.getLicenses());
     };
 
     authService.forceSyncFromFirestore().then(() => {
@@ -131,9 +142,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       const refreshedUsers = authService.getUsers();
       const refreshedPayments = authService.getPayments();
       const refreshedPromos = authService.getPromoCodes();
+      const refreshedLicenses = authService.getLicenses();
       setUsers(refreshedUsers);
       setPayments(refreshedPayments);
       setPromoCodes(refreshedPromos);
+      setLicenses(refreshedLicenses);
       
       // Update currently inspected user if open
       if (inspectUser) {
@@ -240,6 +253,60 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setPromoCodes(authService.getPromoCodes());
     setAdminNotice('Promo code deleted.');
     setTimeout(() => setAdminNotice(null), 3000);
+  };
+
+  const handleGenerateRandomLicense = () => {
+    setLicenseKeyInput(authService.generateLicenseKeyCode());
+  };
+
+  const handleCreateLicense = (e: React.FormEvent) => {
+    e.preventDefault();
+    setLicenseFormError(null);
+    const maxActNum = licenseMaxActivations.trim() ? Number(licenseMaxActivations) : 0;
+    const res = authService.createLicenseKey({
+      licenseKey: licenseKeyInput.trim() || undefined,
+      ownerEmail: licenseOwnerEmail.trim(),
+      maxActivations: Number.isFinite(maxActNum) && maxActNum > 0 ? Math.floor(maxActNum) : 0,
+      notes: licenseNotes.trim(),
+    });
+    if (!res.success || !res.license) {
+      setLicenseFormError(res.error || 'Could not generate license key.');
+      return;
+    }
+    setLicenses(authService.getLicenses());
+    setLicenseKeyInput(authService.generateLicenseKeyCode());
+    setLicenseOwnerEmail('');
+    setLicenseNotes('');
+    setAdminNotice(`License key "${res.license.licenseKey}" generated and synced!`);
+    setTimeout(() => setAdminNotice(null), 3500);
+  };
+
+  const handleToggleLicense = (idOrKey: string) => {
+    authService.toggleLicenseStatus(idOrKey);
+    setLicenses(authService.getLicenses());
+  };
+
+  const handleDeleteLicense = (idOrKey: string) => {
+    authService.deleteLicenseKey(idOrKey);
+    setLicenses(authService.getLicenses());
+    setAdminNotice('License key deleted.');
+    setTimeout(() => setAdminNotice(null), 3000);
+  };
+
+  const handleSyncAllActiveLicenses = async () => {
+    setIsSyncingCloud(true);
+    try {
+      const res = await authService.syncAllActiveLicensesFromServer();
+      setLicenses(res.licenses);
+      setUsers(authService.getUsers());
+      setAdminNotice(`Synced active accounts (${res.issuedCount} new license key(s) issued)!`);
+      setTimeout(() => setAdminNotice(null), 4000);
+    } catch {
+      setAdminNotice('Failed to sync active licenses.');
+      setTimeout(() => setAdminNotice(null), 3500);
+    } finally {
+      setIsSyncingCloud(false);
+    }
   };
 
   const handleCopy = (text: string, label: string) => {
@@ -437,6 +504,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <Tag className="w-4 h-4" />
             <span>+ Add Promo Code</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('licenses')}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-black shadow-lg shadow-amber-500/20 transition cursor-pointer"
+          >
+            <Key className="w-4 h-4" />
+            <span>+ Generate License Key</span>
+          </button>
         </div>
       </div>
 
@@ -533,6 +608,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <span>Promo Codes & Discounts</span>
           <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-cyan-300">
             {promoCodes.filter(p => p.active).length}
+          </span>
+        </button>
+
+        {/* Tab: Overlay License Keys */}
+        <button
+          onClick={() => setActiveTab('licenses')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer shrink-0 ${
+            activeTab === 'licenses'
+              ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 font-black shadow-lg shadow-amber-500/20'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
+          }`}
+        >
+          <Key className={`w-4 h-4 ${activeTab === 'licenses' ? 'text-slate-950' : 'text-amber-400'}`} />
+          <span>License Keys</span>
+          <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${activeTab === 'licenses' ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-800 text-amber-300'}`}>
+            {licenses.filter(l => l.status === 'ACTIVE').length}
           </span>
         </button>
 
@@ -1193,6 +1284,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               </span>
                             )}
                           </div>
+                          {usr.licenseKey && (
+                            <div className="mt-1 flex items-center gap-1.5 text-[10px] font-mono text-amber-300/90">
+                              <Key className="w-3 h-3 shrink-0" />
+                              <span>{usr.licenseKey}</span>
+                            </div>
+                          )}
                         </td>
 
                         <td className="py-3 px-4">
@@ -1647,6 +1744,225 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
+      {/* ======================= TAB: OVERLAY LICENSE KEYS ======================= */}
+      {activeTab === 'licenses' && (
+        <div className="space-y-6 animate-in fade-in duration-200">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Generate License Key Form */}
+            <div className="lg:col-span-5 p-6 rounded-2xl bg-slate-900/95 border border-slate-800 space-y-4 shadow-xl">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                    <Key className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black text-white">Generate Overlay License Key</h3>
+                    <p className="text-[11px] text-slate-400">One-time activation key requested on first extension install</p>
+                  </div>
+                </div>
+              </div>
+
+              <form onSubmit={handleCreateLicense} className="space-y-3.5 text-xs">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                      License Number
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleGenerateRandomLicense}
+                      className="text-[10px] font-bold text-amber-400 hover:text-amber-300 cursor-pointer"
+                    >
+                      🎲 Auto-Generate
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    value={licenseKeyInput}
+                    onChange={(e) => setLicenseKeyInput(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))}
+                    placeholder="PO-XXXX-XXXX-XXXX"
+                    className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-800 rounded-xl font-mono font-black tracking-wider uppercase text-amber-300 placeholder-slate-600 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider mb-1">
+                      Trader Email (Optional)
+                    </label>
+                    <input
+                      type="email"
+                      value={licenseOwnerEmail}
+                      onChange={(e) => setLicenseOwnerEmail(e.target.value)}
+                      placeholder="trader@gmail.com"
+                      className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider mb-1">
+                      Max Activations (0 = ∞)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={licenseMaxActivations}
+                      onChange={(e) => setLicenseMaxActivations(e.target.value)}
+                      placeholder="1"
+                      className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl font-mono font-bold text-cyan-300 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider mb-1">
+                    Note / Label (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={licenseNotes}
+                    onChange={(e) => setLicenseNotes(e.target.value)}
+                    placeholder="e.g. VIP Client #14 First Install"
+                    className="w-full px-3.5 py-2 bg-slate-950 border border-slate-800 rounded-xl text-slate-200 placeholder-slate-600 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                {licenseFormError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px]">
+                    {licenseFormError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs rounded-xl shadow-lg shadow-amber-500/20 transition cursor-pointer flex items-center justify-center gap-1.5 uppercase tracking-wider"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Generate & Sync License Key</span>
+                </button>
+              </form>
+            </div>
+
+            {/* License Keys Directory Table */}
+            <div className="lg:col-span-7 p-6 rounded-2xl bg-slate-900/95 border border-slate-800 space-y-4 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-sm font-black text-white">Issued Overlay License Keys</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Share any ACTIVE license number with a trader for one-time overlay activation
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isSyncingCloud}
+                    onClick={handleSyncAllActiveLicenses}
+                    className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-black text-[11px] rounded-xl transition cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>⚡ Auto-Issue to All Active</span>
+                  </button>
+                  <span className="text-xs font-mono text-amber-400 font-bold">
+                    {licenses.length} Keys
+                  </span>
+                </div>
+              </div>
+
+              {licenses.length === 0 ? (
+                <div className="py-12 text-center space-y-2 border border-dashed border-slate-800 rounded-2xl">
+                  <Key className="w-8 h-8 text-slate-600 mx-auto" />
+                  <p className="text-xs font-bold text-slate-300">No License Keys Issued Yet</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-slate-800">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-950 text-slate-400 text-[10px] uppercase tracking-wider border-b border-slate-800">
+                        <th className="py-3 px-3.5">License Key</th>
+                        <th className="py-3 px-3.5">Owner / Note</th>
+                        <th className="py-3 px-3.5">Activations</th>
+                        <th className="py-3 px-3.5">Status</th>
+                        <th className="py-3 px-3.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70 bg-slate-900/60">
+                      {licenses.map((lic) => (
+                        <tr key={lic.id || lic.licenseKey} className="hover:bg-slate-800/40 transition">
+                          <td className="py-3 px-3.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-black text-amber-300 text-xs">
+                                {lic.licenseKey}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(lic.licenseKey, `License ${lic.licenseKey}`)}
+                                title="Copy License Number"
+                                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
+                              >
+                                {copiedText === `License ${lic.licenseKey}` ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3.5 text-[11px] text-slate-300">
+                            <div className="font-mono truncate max-w-[150px]">{lic.ownerEmail || 'Any Trader'}</div>
+                            {lic.notes && (
+                              <div className="text-[10px] text-slate-500 truncate max-w-[150px]">{lic.notes}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3.5 font-mono text-cyan-300 font-bold">
+                            {lic.activationCount || 0} / {lic.maxActivations > 0 ? lic.maxActivations : '∞'}
+                          </td>
+                          <td className="py-3 px-3.5 font-mono text-[10px] font-bold">
+                            <span
+                              className={`px-2 py-0.5 rounded border ${
+                                lic.status === 'ACTIVE'
+                                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                  : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                              }`}
+                            >
+                              {lic.status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3.5 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleLicense(lic.id)}
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer flex items-center gap-1 ${
+                                  lic.status === 'ACTIVE'
+                                    ? 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                                    : 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                                }`}
+                              >
+                                <Power className="w-3 h-3" />
+                                <span>{lic.status === 'ACTIVE' ? 'Revoke' : 'Enable'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteLicense(lic.id)}
+                                title="Delete License Key"
+                                className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 4. COMPREHENSIVE PAYMENT & IDENTITY INSPECTION MODAL */}
       {(inspectUser || inspectPayment) && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 animate-in fade-in duration-200">
@@ -1888,6 +2204,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     </span>
                   </div>
                 </div>
+
+                {inspectUser.licenseKey && (
+                  <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Key className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="text-slate-400 text-[11px]">Overlay License:</span>
+                      <span className="font-mono font-black text-amber-300 truncate">{inspectUser.licenseKey}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(inspectUser.licenseKey || '', `User License`)}
+                      className="px-2 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedText === 'User License' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

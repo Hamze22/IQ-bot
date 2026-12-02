@@ -14,9 +14,13 @@ import {
   User,
   CreditCard,
   Download,
+  Key,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { ExecutionMode, BotStatus, UserAccount, isAdminEmail } from '../types';
 import { IQBotLogo } from './IQBotLogo';
+import { authService } from '../services/authService';
 
 export type NavTabType =
   | 'split'
@@ -67,10 +71,44 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleTheme,
 }) => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [copiedLicense, setCopiedLicense] = useState(false);
+  const [fetchedLicenseKey, setFetchedLicenseKey] = useState<string>('');
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuPanelRef = useRef<HTMLDivElement | null>(null);
-  const isAdmin = isAdminEmail(currentUser?.email);
+  const isAdmin = isAdminEmail(currentUser?.email) || currentUser?.role === 'ADMIN';
+  const isApproved = Boolean(currentUser && (currentUser.status === 'ACTIVE' || currentUser.approved || isAdmin));
   const isLight = theme === 'light';
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!currentUser || !isApproved) {
+      setFetchedLicenseKey('');
+      return;
+    }
+    const localMatch = currentUser.email ? authService.getLicenseForUser(currentUser.email) : null;
+    const initial = currentUser.licenseKey || localMatch?.licenseKey || '';
+    if (initial) {
+      setFetchedLicenseKey(initial);
+    } else if (currentUser.email) {
+      authService.fetchMyLicense(currentUser.email).then((res) => {
+        if (!cancelled && res.success && res.licenseKey) {
+          setFetchedLicenseKey(res.licenseKey);
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.email, currentUser?.licenseKey, isApproved]);
+
+  const userLicenseKey = isApproved ? (currentUser?.licenseKey || fetchedLicenseKey || '') : '';
+
+  const handleCopyLicense = () => {
+    if (!userLicenseKey) return;
+    navigator.clipboard?.writeText(userLicenseKey).catch(() => {});
+    setCopiedLicense(true);
+    setTimeout(() => setCopiedLicense(false), 2000);
+  };
 
   useEffect(() => {
     if (!isMobileMenuOpen) return;
@@ -138,12 +176,18 @@ export const Navbar: React.FC<NavbarProps> = ({
           onClick={() => setIsMobileMenuOpen((prev) => !prev)}
           aria-label={isMobileMenuOpen ? 'Close menu' : 'Open menu'}
           aria-expanded={isMobileMenuOpen}
-          className={`flex flex-col items-center justify-center gap-1.5 w-10 h-10 rounded-xl border transition cursor-pointer shrink-0 ${
+          className={`relative flex flex-col items-center justify-center gap-1.5 w-10 h-10 rounded-xl border transition cursor-pointer shrink-0 ${
             isLight
               ? 'bg-[#ede5d8] border-[#bfa98e] hover:bg-[#dfd2bf]'
               : 'bg-slate-900 border-slate-800 hover:border-slate-700'
           }`}
         >
+          {userLicenseKey && (
+            <span
+              title={`License Ready: ${userLicenseKey}`}
+              className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 border-2 border-slate-950"
+            />
+          )}
           <span
             className={`block w-5 h-[2px] rounded-full transition-transform duration-200 ${
               isLight ? 'bg-[#0a0807]' : 'bg-slate-100'
@@ -275,6 +319,38 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </span>
                 <span className="font-mono font-bold text-emerald-400">$50 USDT</span>
               </div>
+
+              {isApproved && userLicenseKey && (
+                <div className="bg-slate-950/90 border border-amber-500/40 rounded-xl p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                      <Key className="w-3.5 h-3.5" />
+                      Overlay License Number
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyLicense}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-bold transition cursor-pointer min-h-[28px]"
+                    >
+                      {copiedLicense ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-400" />
+                          <span className="text-emerald-300">Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="font-mono text-sm font-black text-amber-200 tracking-wider select-all">
+                    {userLicenseKey}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -453,32 +529,56 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Right Action Items */}
         <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-          {/* USER / AUTHENTICATION PILL */}
+          {/* USER / AUTHENTICATION PILL + DESKTOP ALWAYS-VISIBLE LICENSE COPY */}
           {currentUser ? (
-            <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1">
-              <div className="flex flex-col text-right min-w-0">
-                <div className="flex items-center justify-end gap-1 text-[11px] font-bold text-slate-200">
-                  <span className="truncate max-w-[120px]">{currentUser.email}</span>
-                  {isAdmin && (
-                    <span className="text-[8px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1 rounded shrink-0">
-                      ADMIN
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center justify-end gap-1 text-[9px] font-mono">
-                  <span className={`font-bold ${currentUser.status === 'ACTIVE' ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {currentUser.status}
+            <div className="flex items-center gap-1.5">
+              {userLicenseKey && (
+                <button
+                  type="button"
+                  onClick={handleCopyLicense}
+                  title={`Overlay License Number: ${userLicenseKey} (Click to copy)`}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 rounded-xl text-amber-200 transition cursor-pointer shrink-0"
+                >
+                  <Key className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="font-mono text-[10.5px] font-black tracking-wide select-all">
+                    {userLicenseKey}
                   </span>
-                </div>
-              </div>
+                  {copiedLicense ? (
+                    <span className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-emerald-300">
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      Copied
+                    </span>
+                  ) : (
+                    <Copy className="w-3 h-3 text-amber-400" />
+                  )}
+                </button>
+              )}
 
-              <button
-                onClick={onLogout}
-                title="Log Out"
-                className="p-1 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition shrink-0"
-              >
-                <LogOut className="w-3.5 h-3.5 text-rose-400" />
-              </button>
+              <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1">
+                <div className="flex flex-col text-right min-w-0">
+                  <div className="flex items-center justify-end gap-1 text-[11px] font-bold text-slate-200">
+                    <span className="truncate max-w-[115px]">{currentUser.email}</span>
+                    {isAdmin && (
+                      <span className="text-[8px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1 rounded shrink-0">
+                        ADMIN
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-end gap-1 text-[9px] font-mono">
+                    <span className={`font-bold ${currentUser.status === 'ACTIVE' ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      {currentUser.status}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  onClick={onLogout}
+                  title="Log Out"
+                  className="p-1 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-lg transition shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-rose-400" />
+                </button>
+              </div>
             </div>
           ) : (
             <button

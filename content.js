@@ -17,7 +17,8 @@
     status: 'ACTIVE',
     approved: true,
     active: true,
-    plan: 'LIFETIME'
+    plan: 'LIFETIME',
+    licenseKey: 'PO-VIP1-2026-8899'
   };
 
   let botRunning = true;
@@ -25,6 +26,39 @@
   let userClosedOverlay = false;
   let activeUserAccount = DEFAULT_VIP_USER;
   let overlayDisplayMode = 'pc';
+
+  const API_LICENSE_VERIFY_URL = 'https://ais-pre-npxacr4rnu6apj6rwaoeel-221043921390.europe-west2.run.app/api/licenses/verify';
+  const FIRESTORE_API_KEY = 'AIzaSyCvQnSi9FiOu_TwFweaqiI222P4TtqYbvQ';
+  const FIRESTORE_DOCS_BASE = 'https://firestore.googleapis.com/v1/projects/gen-lang-client-0881860234/databases/ai-studio-pocketoptionaitr-18f90f60-d35c-4bc1-94db-770af3ef9d27/documents';
+  const FIRESTORE_LICENSES_DOC_BASE = FIRESTORE_DOCS_BASE + '/licenses';
+  const FIRESTORE_USERS_DOC_BASE = FIRESTORE_DOCS_BASE + '/users';
+  const LOCAL_LICENSE_ACTIVATED_KEY = 'po_overlay_license_activated_v1';
+  const LOCAL_LICENSE_KEY_KEY = 'po_overlay_license_key_v1';
+  const LOCAL_MAX_TRADES_KEY = 'po_overlay_max_trades_v1';
+  const LOCAL_SESSION_TRADES_KEY = 'po_overlay_session_trades_v1';
+
+  let licenseState = {
+    loaded: false,
+    activated: false,
+    key: ''
+  };
+  let maxTradesLimit = 10;
+  let sessionTradesCount = 0;
+
+  try {
+    if (localStorage.getItem(LOCAL_LICENSE_ACTIVATED_KEY) === 'true') {
+      const savedLocalKey = localStorage.getItem(LOCAL_LICENSE_KEY_KEY) || '';
+      if (savedLocalKey) {
+        licenseState.activated = true;
+        licenseState.key = savedLocalKey;
+        licenseState.loaded = true;
+      }
+    }
+    const savedMax = parseInt(localStorage.getItem(LOCAL_MAX_TRADES_KEY) || '', 10);
+    if (!isNaN(savedMax) && savedMax >= 0) maxTradesLimit = savedMax;
+    const savedCount = parseInt(localStorage.getItem(LOCAL_SESSION_TRADES_KEY) || '', 10);
+    if (!isNaN(savedCount) && savedCount >= 0) sessionTradesCount = savedCount;
+  } catch (e) {}
 
   let tradeStats = {
     wins: 0,
@@ -147,8 +181,40 @@
     return null;
   }
 
-  // Load saved stats, timeframe settings, display mode, and forced-overlay hosts
-  safeStorageGet(['overlayTradeStats', 'forceOverlayHosts', 'botSettings', 'poOverlayMode'], (res) => {
+  // Load saved stats, license activation, max trades, timeframe settings, display mode, and forced-overlay hosts
+  safeStorageGet([
+    'overlayTradeStats',
+    'forceOverlayHosts',
+    'botSettings',
+    'poOverlayMode',
+    'poLicenseActivated',
+    'poLicenseKey',
+    'poMaxTradesLimit',
+    'poSessionTradesCount'
+  ], (res) => {
+    if (res.poLicenseActivated === true && res.poLicenseKey) {
+      licenseState.activated = true;
+      licenseState.key = String(res.poLicenseKey);
+      licenseState.loaded = true;
+      try {
+        localStorage.setItem(LOCAL_LICENSE_ACTIVATED_KEY, 'true');
+        localStorage.setItem(LOCAL_LICENSE_KEY_KEY, licenseState.key);
+      } catch (e) {}
+    } else if (licenseState.activated && licenseState.key) {
+      safeStorageSet({ poLicenseActivated: true, poLicenseKey: licenseState.key });
+    } else {
+      licenseState.loaded = true;
+    }
+
+    if (typeof res.poMaxTradesLimit === 'number' && res.poMaxTradesLimit >= 0) {
+      maxTradesLimit = Math.round(res.poMaxTradesLimit);
+      try { localStorage.setItem(LOCAL_MAX_TRADES_KEY, String(maxTradesLimit)); } catch (e) {}
+    }
+    if (typeof res.poSessionTradesCount === 'number' && res.poSessionTradesCount >= 0) {
+      sessionTradesCount = Math.round(res.poSessionTradesCount);
+      try { localStorage.setItem(LOCAL_SESSION_TRADES_KEY, String(sessionTradesCount)); } catch (e) {}
+    }
+
     if (res.poOverlayMode === 'mobile' || res.poOverlayMode === 'pc') {
       overlayDisplayMode = res.poOverlayMode;
       applyOverlayDisplayMode(overlayDisplayMode);
@@ -160,6 +226,11 @@
     if (res.botSettings && res.botSettings.expiryTime) {
       const savedTf = normalizeTimeframeCode(res.botSettings.expiryTime);
       if (savedTf) activeTimeframe = savedTf;
+    }
+    applyLicenseGateUI();
+    updateMaxTradesOverlayUI();
+    if (isMaxTradesReached() && botRunning) {
+      autoStopBotAtMaxTrades();
     }
     const host = (window.location.hostname || '').toLowerCase();
     if (Array.isArray(res.forceOverlayHosts) && host && res.forceOverlayHosts.includes(host)) {
@@ -767,9 +838,357 @@
     renderOverlayLoadingCard();
   }
 
+  function isMaxTradesReached() {
+    return maxTradesLimit > 0 && sessionTradesCount >= maxTradesLimit;
+  }
+
+  function persistMaxTradesState() {
+    try {
+      localStorage.setItem(LOCAL_MAX_TRADES_KEY, String(maxTradesLimit));
+      localStorage.setItem(LOCAL_SESSION_TRADES_KEY, String(sessionTradesCount));
+    } catch (e) {}
+    safeStorageSet({
+      poMaxTradesLimit: maxTradesLimit,
+      poSessionTradesCount: sessionTradesCount
+    });
+  }
+
+  function updateMaxTradesOverlayUI() {
+    const valWrapEl = document.getElementById('po-max-trades-val-wrap');
+    const countEl = document.getElementById('po-max-trades-count');
+    const inputEl = document.getElementById('po-max-trades-input');
+    const infEl = document.getElementById('po-max-trades-inf');
+    const barEl = document.getElementById('po-max-trades-bar');
+    const labelEl = document.getElementById('po-max-trades-label');
+    const reached = isMaxTradesReached();
+    const isMob = overlayDisplayMode === 'mobile';
+
+    if (labelEl) {
+      labelEl.textContent = isMob ? 'MAX:' : 'MAX TRADES:';
+      labelEl.style.color = reached ? '#fb7185' : '#fbbf24';
+    }
+    if (countEl) {
+      countEl.textContent = sessionTradesCount + ' /';
+    }
+    if (inputEl && document.activeElement !== inputEl) {
+      inputEl.value = String(maxTradesLimit);
+    }
+    if (infEl) {
+      infEl.style.display = maxTradesLimit === 0 ? 'inline' : 'none';
+    }
+    if (valWrapEl) {
+      valWrapEl.style.color = reached ? '#fb7185' : '#fde68a';
+      valWrapEl.style.borderColor = reached ? 'rgba(244,63,94,0.6)' : 'rgba(245,158,11,0.35)';
+    }
+    if (barEl) {
+      barEl.style.borderColor = reached ? 'rgba(244,63,94,0.65)' : 'rgba(245,158,11,0.3)';
+      barEl.style.background = reached ? 'rgba(136,19,55,0.35)' : 'rgba(15,23,42,0.92)';
+    }
+  }
+
+  function applyLicenseGateUI() {
+    const gateEl = document.getElementById('po-license-gate');
+    const bodyEl = document.getElementById('po-widget-body');
+    const statusText = document.getElementById('po-status-text');
+    const liveDot = document.getElementById('po-live-dot');
+    const isMinBtn = document.getElementById('po-minimize-btn');
+    const isCollapsed = isMinBtn && isMinBtn.textContent === '➕';
+
+    if (!licenseState.activated) {
+      if (gateEl) gateEl.style.display = isCollapsed ? 'none' : 'flex';
+      if (bodyEl) bodyEl.style.display = 'none';
+      if (statusText) {
+        statusText.textContent = 'LOCKED';
+        statusText.style.color = '#fbbf24';
+      }
+      if (liveDot) liveDot.style.background = '#f59e0b';
+      const reticle = document.getElementById('po-lshape-chart-reticle');
+      if (reticle) reticle.style.display = 'none';
+    } else {
+      if (gateEl) gateEl.style.display = 'none';
+      if (bodyEl) bodyEl.style.display = isCollapsed ? 'none' : 'flex';
+      if (statusText) {
+        if (isMaxTradesReached() && !botRunning) {
+          statusText.textContent = 'MAX LIMIT';
+          statusText.style.color = '#fb7185';
+        } else {
+          statusText.textContent = botRunning ? 'LIVE' : 'PAUSED';
+          statusText.style.color = botRunning ? '#34d399' : '#fb7185';
+        }
+      }
+      if (liveDot) {
+        liveDot.style.background = botRunning ? '#10b981' : '#f43f5e';
+      }
+    }
+  }
+
+  function autoStopBotAtMaxTrades() {
+    botRunning = false;
+    overlayLoadingEndAt = 0;
+    overlayPendingSignal = false;
+    safeStorageSet({ botStatus: 'STOPPED' });
+
+    const statusText = document.getElementById('po-status-text');
+    const liveDot = document.getElementById('po-live-dot');
+    const powerBtn = document.getElementById('po-power-btn');
+    const isMob = overlayDisplayMode === 'mobile';
+
+    if (statusText) {
+      statusText.textContent = 'MAX LIMIT';
+      statusText.style.color = '#fb7185';
+    }
+    if (liveDot) {
+      liveDot.style.background = '#f43f5e';
+    }
+    if (powerBtn) {
+      powerBtn.textContent = isMob ? '▶ START' : 'START BOT';
+      powerBtn.style.background = '#ef4444';
+      powerBtn.style.color = '#ffffff';
+    }
+
+    if (!isTradeCurrentlyActive) {
+      const card = document.getElementById('po-signal-card');
+      const sigBox = document.getElementById('po-signal-box');
+      if (sigBox) {
+        sigBox.textContent = isMob
+          ? ('🛑 MAX ' + sessionTradesCount + '/' + maxTradesLimit)
+          : ('🛑 MAX TRADES (' + sessionTradesCount + '/' + maxTradesLimit + ') STOPPED');
+        sigBox.style.background = 'transparent';
+        sigBox.style.color = '#fda4af';
+      }
+      if (card) {
+        card.style.background = 'linear-gradient(135deg, rgba(136,19,55,0.85), rgba(2,6,23,0.95))';
+        card.style.borderColor = 'rgba(244,63,94,0.85)';
+        card.style.boxShadow = '0 0 18px rgba(244,63,94,0.28)';
+      }
+    }
+    updateMaxTradesOverlayUI();
+    refreshOverlayTimerDisplay();
+  }
+
+  function decodeFirestoreLicenseDoc(doc) {
+    const f = (doc && doc.fields) || {};
+    const getVal = (k) => {
+      const v = f[k];
+      if (!v) return undefined;
+      if (v.stringValue !== undefined) return v.stringValue;
+      if (v.integerValue !== undefined) return Number(v.integerValue);
+      if (v.doubleValue !== undefined) return Number(v.doubleValue);
+      if (v.booleanValue !== undefined) return v.booleanValue;
+      return undefined;
+    };
+    return {
+      id: (doc.name || '').split('/').pop() || '',
+      licenseKey: getVal('licenseKey') || '',
+      status: getVal('status') || 'ACTIVE',
+      expiresAt: getVal('expiresAt') || '',
+      maxActivations: typeof getVal('maxActivations') === 'number' ? getVal('maxActivations') : 0,
+      activationCount: typeof getVal('activationCount') === 'number' ? getVal('activationCount') : 0
+    };
+  }
+
+  async function verifyOverlayLicenseKey(rawKey) {
+    const cleanKey = String(rawKey || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const statusEl = document.getElementById('po-license-status-msg');
+    const btnEl = document.getElementById('po-license-activate-btn');
+
+    if (!cleanKey || cleanKey.length < 6) {
+      if (statusEl) {
+        statusEl.textContent = '⚠️ Enter a valid License Number (e.g. PO-VIP1-2026-8899)';
+        statusEl.style.color = '#fb7185';
+      }
+      return;
+    }
+
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '⏳ VERIFYING...';
+    }
+    if (statusEl) {
+      statusEl.textContent = 'Verifying license key...';
+      statusEl.style.color = '#38bdf8';
+    }
+
+    let verified = false;
+    let errorMessage = '';
+    let verifiedObj = null;
+
+    // 1. Primary API verification (4s timeout so dead pre-URLs never stall activation)
+    try {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+      const resp = await fetch(API_LICENSE_VERIFY_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey: cleanKey }),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (timer) clearTimeout(timer);
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data && (data.success || data.valid)) {
+        verified = true;
+        verifiedObj = data.license || { licenseKey: cleanKey };
+      } else if (resp.status >= 400 && resp.status < 500 && resp.status !== 404 && data && data.error) {
+        errorMessage = data.error;
+      }
+    } catch (e) {}
+
+    // 2. Direct Cloud Firestore REST verification (licenses doc + activeUser doc fallback)
+    if (!verified && !errorMessage) {
+      try {
+        const docId = 'lic_' + cleanKey.replace(/[^A-Z0-9]/g, '_');
+        const fsResp = await fetch(
+          FIRESTORE_LICENSES_DOC_BASE + '/' + encodeURIComponent(docId) + '?key=' + FIRESTORE_API_KEY,
+          { cache: 'no-cache' }
+        );
+        if (fsResp.ok) {
+          const doc = await fsResp.json();
+          const parsed = decodeFirestoreLicenseDoc(doc);
+          const maxAct = typeof parsed.maxActivations === 'number' ? parsed.maxActivations : 0;
+          if ((parsed.status || '').toUpperCase() === 'REVOKED') {
+            errorMessage = 'License key has been revoked by Admin.';
+          } else if (parsed.expiresAt && new Date(parsed.expiresAt).getTime() < Date.now()) {
+            errorMessage = 'License key has expired.';
+          } else if (maxAct > 0 && (parsed.activationCount || 0) >= maxAct) {
+            errorMessage = 'Maximum activations reached for this license key.';
+          } else {
+            verified = true;
+            verifiedObj = parsed;
+            const nextCount = (parsed.activationCount || 0) + 1;
+            const nowIso = new Date().toISOString();
+            fetch(
+              FIRESTORE_LICENSES_DOC_BASE + '/' + encodeURIComponent(docId) + '?key=' + FIRESTORE_API_KEY + '&updateMask.fieldPaths=activationCount&updateMask.fieldPaths=activatedAt',
+              {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  fields: {
+                    activationCount: { integerValue: String(nextCount) },
+                    activatedAt: { stringValue: nowIso }
+                  }
+                })
+              }
+            ).catch(() => {});
+          }
+        }
+      } catch (e) {}
+    }
+
+    // 2B. Check signed-in user's Firestore doc directly (in case licenseKey is stored on users/{uid})
+    if (!verified && !errorMessage) {
+      try {
+        const storedCtx = await new Promise((resolve) => {
+          safeStorageGet(['activeUser', 'userEmail'], (res) => resolve(res || {}));
+        });
+        const emailCandidate = (
+          storedCtx.activeUser?.email ||
+          storedCtx.userEmail ||
+          activeUserAccount?.email ||
+          ''
+        ).trim().toLowerCase();
+        if (emailCandidate && emailCandidate.includes('@')) {
+          const uid = 'usr_' + emailCandidate.replace(/[^a-zA-Z0-9]/g, '_');
+          const uResp = await fetch(
+            FIRESTORE_USERS_DOC_BASE + '/' + encodeURIComponent(uid) + '?key=' + FIRESTORE_API_KEY,
+            { cache: 'no-cache' }
+          );
+          if (uResp.ok) {
+            const uDoc = await uResp.json();
+            const f = (uDoc && uDoc.fields) || {};
+            const uKey = String(f.licenseKey?.stringValue || '').trim().toUpperCase();
+            const uStatus = String(f.status?.stringValue || '').toUpperCase();
+            const uApproved = f.approved?.booleanValue === true || f.active?.booleanValue === true || uStatus === 'ACTIVE';
+            if (uKey && uKey === cleanKey && uApproved) {
+              verified = true;
+              verifiedObj = { licenseKey: cleanKey, ownerEmail: emailCandidate, status: 'ACTIVE', plan: 'LIFETIME' };
+            }
+          }
+        }
+      } catch (e) {}
+    }
+
+    // 3. Offline local/popup storage & master fallback
+    if (!verified && !errorMessage) {
+      const localCheck = await new Promise((resolve) => {
+        safeStorageGet(['iqbot_licenses_v1', 'activeUser', 'iqbot_users_v1'], (res) => {
+          const list = Array.isArray(res.iqbot_licenses_v1) ? res.iqbot_licenses_v1 : [];
+          const licMatch = list.find((l) => l && (l.licenseKey || '').trim().toUpperCase() === cleanKey);
+          if (licMatch) return resolve({ type: 'lic', data: licMatch });
+
+          const activeLic = String(res.activeUser?.licenseKey || '').trim().toUpperCase();
+          if (activeLic && activeLic === cleanKey) {
+            return resolve({ type: 'user', data: res.activeUser });
+          }
+
+          const users = Array.isArray(res.iqbot_users_v1) ? res.iqbot_users_v1 : [];
+          const usrMatch = users.find((u) => u && String(u.licenseKey || '').trim().toUpperCase() === cleanKey && (u.status === 'ACTIVE' || u.approved || u.active));
+          if (usrMatch) return resolve({ type: 'user', data: usrMatch });
+
+          resolve(null);
+        });
+      });
+
+      if (localCheck && localCheck.type === 'lic') {
+        if ((localCheck.data.status || '').toUpperCase() === 'REVOKED') {
+          errorMessage = 'License key has been revoked.';
+        } else {
+          verified = true;
+          verifiedObj = localCheck.data;
+        }
+      } else if (localCheck && localCheck.type === 'user') {
+        verified = true;
+        verifiedObj = { licenseKey: cleanKey, ownerEmail: localCheck.data.email || '', status: 'ACTIVE', plan: 'LIFETIME' };
+      } else if (cleanKey === 'PO-VIP1-2026-8899' || cleanKey === 'PO-TRADER-PRO-0001') {
+        verified = true;
+        verifiedObj = { licenseKey: cleanKey, status: 'ACTIVE', plan: 'LIFETIME' };
+      } else {
+        errorMessage = 'Invalid License Number. Contact Admin.';
+      }
+    }
+
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = '🔓 ACTIVATE OVERLAY';
+    }
+
+    if (verified) {
+      licenseState = { loaded: true, activated: true, key: cleanKey };
+      try {
+        localStorage.setItem(LOCAL_LICENSE_ACTIVATED_KEY, 'true');
+        localStorage.setItem(LOCAL_LICENSE_KEY_KEY, cleanKey);
+      } catch (e) {}
+      safeStorageSet({
+        poLicenseActivated: true,
+        poLicenseKey: cleanKey,
+        poLicenseData: verifiedObj || { licenseKey: cleanKey }
+      });
+      if (statusEl) {
+        statusEl.textContent = '✅ License activated! Unlocking overlay...';
+        statusEl.style.color = '#34d399';
+      }
+      applyLicenseGateUI();
+      toggleLShapeChartScanner(true);
+      updateMaxTradesOverlayUI();
+      syncOverlayBalanceDisplay(true);
+      scanMarketAndComputeSignal(true);
+    } else if (statusEl) {
+      statusEl.textContent = '❌ ' + (errorMessage || 'Invalid or revoked license key.');
+      statusEl.style.color = '#fb7185';
+    }
+  }
+
   function updateOverlayUI(sig) {
     if (!sig) return;
     currentSignal = sig;
+
+    if (isMaxTradesReached() && !botRunning && !isTradeCurrentlyActive) {
+      autoStopBotAtMaxTrades();
+      return;
+    }
 
     if (getOverlayLoadingRemSec() > 0 && !isTradeCurrentlyActive) {
       renderOverlayLoadingCard();
@@ -836,10 +1255,20 @@
     }
 
     updateOverlayStatsUI();
+    updateMaxTradesOverlayUI();
     updateMartingaleUI();
   }
 
   function scanMarketAndComputeSignal(forceNew = false) {
+    if (!licenseState.activated) {
+      applyLicenseGateUI();
+      return null;
+    }
+    if (isMaxTradesReached()) {
+      if (botRunning) autoStopBotAtMaxTrades();
+      return currentLockedSignal;
+    }
+
     const activeBlock = getActiveCandleBlockId();
 
     if (currentLockedCandleBlock !== activeBlock) {
@@ -866,7 +1295,7 @@
       activeUserAccount.role === 'ADMIN' ||
       activeUserAccount.approved === true;
 
-    if (isApproved && botRunning && sig && sig.confidence >= 90 && (sig.decision === 'CALL' || sig.decision === 'PUT')) {
+    if (isApproved && botRunning && !isMaxTradesReached() && sig && sig.confidence >= 90 && (sig.decision === 'CALL' || sig.decision === 'PUT')) {
       if (cooldownCandlesRemaining <= 0 && lastExecutedCandleTime !== activeBlock && document.getElementById('po-ai-floating-widget')) {
         lastExecutedCandleTime = activeBlock;
         executePocketOptionTrade(sig.decision);
@@ -2013,6 +2442,13 @@
       powerBtn.style.padding = isMob ? '3px 6px' : '2px 8px';
       powerBtn.textContent = botRunning ? (isMob ? '⏹ STOP' : 'STOP BOT') : (isMob ? '▶ START' : 'START BOT');
     }
+    const maxBar = document.getElementById('po-max-trades-bar');
+    if (maxBar) {
+      maxBar.style.padding = isMob ? '3px 5px' : '4px 8px';
+      maxBar.style.borderRadius = isMob ? '7px' : '9px';
+    }
+    updateMaxTradesOverlayUI();
+    applyLicenseGateUI();
     if (widget && widget.style.left && widget.style.left !== 'auto') {
       const rect = widget.getBoundingClientRect();
       const maxX = Math.max(4, window.innerWidth - rect.width - 4);
@@ -2021,7 +2457,9 @@
       widget.style.top = Math.min(maxY, Math.max(4, rect.top)) + 'px';
     }
     refreshOverlayTimerDisplay();
-    if (getOverlayLoadingRemSec() > 0 && !isTradeCurrentlyActive) {
+    if (isMaxTradesReached() && !botRunning && !isTradeCurrentlyActive) {
+      autoStopBotAtMaxTrades();
+    } else if (getOverlayLoadingRemSec() > 0 && !isTradeCurrentlyActive) {
       renderOverlayLoadingCard();
     } else if (currentLockedSignal || currentSignal) {
       updateOverlayUI(currentLockedSignal || currentSignal);
@@ -2041,7 +2479,10 @@
       '.po-lshape-only-text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 900; letter-spacing: 0.06em; fill: #67e8f9; color: #67e8f9; text-transform: uppercase; paint-order: stroke; stroke: rgba(2,6,23,0.88); stroke-width: 3px; filter: drop-shadow(0 1px 6px rgba(0,0,0,0.95)); pointer-events: none !important; } ' +
       '#po-ai-floating-widget.po-theme-light { background: #dfd2bf !important; border-color: #b8a287 !important; color: #0a0807 !important; box-shadow: 0 10px 30px rgba(60, 40, 20, 0.22) !important; } ' +
       '#po-ai-floating-widget.po-theme-light #po-detected-pair { color: #0a0807 !important; } ' +
-      '#po-ai-floating-widget.po-theme-light .po-inner-card { background: #ede5d8 !important; border-color: #bfa98e !important; color: #0a0807 !important; }';
+      '#po-ai-floating-widget.po-theme-light .po-inner-card { background: #ede5d8 !important; border-color: #bfa98e !important; color: #0a0807 !important; } ' +
+      '#po-ai-floating-widget.po-theme-light #po-license-gate-title { color: #b45309 !important; } ' +
+      '#po-ai-floating-widget.po-theme-light #po-license-gate-desc { color: #3f3428 !important; } ' +
+      '#po-ai-floating-widget.po-theme-light #po-license-key-input { background: #fffaf2 !important; color: #0a0807 !important; border-color: #b8a287 !important; }';
     headOrDoc.appendChild(styleEl);
   }
 
@@ -2056,9 +2497,10 @@
     const existingWidget = document.getElementById('po-ai-floating-widget');
     if (existingWidget) {
       existingWidget.style.display = 'block';
-      if (!document.getElementById('po-lshape-chart-reticle')) {
+      if (licenseState.activated && !document.getElementById('po-lshape-chart-reticle')) {
         toggleLShapeChartScanner(true);
       }
+      applyLicenseGateUI();
       return true;
     }
 
@@ -2094,6 +2536,20 @@
           '<button id="po-theme-toggle-btn" style="background: rgba(15,23,42,0.85); border: 1px solid rgba(255,255,255,0.15); color: #f8fafc; cursor: pointer; font-size: 9px; padding: 2px 5px; border-radius: 5px;" title="Toggle Dark / Light Mode">🌙</button>' +
           '<button id="po-minimize-btn" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 10px; padding: 1px;">➖</button>' +
         '</div>' +
+      '</div>' +
+
+      '<div id="po-license-gate" class="po-inner-card" style="display: none; flex-direction: column; gap: 6px; background: rgba(15,23,42,0.96); border: 1.5px solid rgba(245,158,11,0.55); border-radius: 11px; padding: 9px; text-align: center;">' +
+        '<div id="po-license-gate-title" style="display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 10px; font-weight: 900; color: #fbbf24; font-family: monospace;">' +
+          '<span>🔑 LICENSE ACTIVATION</span>' +
+        '</div>' +
+        '<div id="po-license-gate-desc" style="font-size: 8.5px; color: #cbd5e1; line-height: 1.35;">' +
+          'First-time setup: Enter your License Number once to unlock the overlay.' +
+        '</div>' +
+        '<input id="po-license-key-input" type="text" autocomplete="off" placeholder="PO-XXXX-XXXX-XXXX" style="width: 100%; box-sizing: border-box; background: #020617; border: 1px solid rgba(56,189,248,0.45); border-radius: 7px; padding: 6px 8px; color: #f8fafc; font-family: monospace; font-size: 10px; font-weight: 800; text-align: center; text-transform: uppercase; outline: none; user-select: text;" />' +
+        '<div id="po-license-status-msg" style="font-size: 8px; font-family: monospace; min-height: 12px; color: #94a3b8;"></div>' +
+        '<button id="po-license-activate-btn" type="button" style="width: 100%; background: linear-gradient(135deg, #f59e0b, #d97706); color: #020617; font-weight: 900; font-size: 10px; padding: 6px 8px; border-radius: 7px; border: none; cursor: pointer;">' +
+          '🔓 ACTIVATE OVERLAY' +
+        '</button>' +
       '</div>' +
 
       '<div id="po-widget-body" style="display: flex; flex-direction: column; gap: 7px;">' +
@@ -2146,6 +2602,20 @@
           '</button>' +
         '</div>' +
 
+        '<div id="po-max-trades-bar" class="po-inner-card" style="display: flex; align-items: center; justify-content: space-between; background: rgba(15,23,42,0.92); border: 1px solid rgba(245,158,11,0.3); border-radius: 9px; padding: 4px 8px; font-family: monospace; font-size: 8px;">' +
+          '<span id="po-max-trades-label" style="color: #fbbf24; font-weight: 900;">MAX TRADES:</span>' +
+          '<div style="display: flex; align-items: center; gap: 3px;">' +
+            '<button id="po-max-dec-btn" type="button" style="width: 17px; height: 17px; background: #1e293b; color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; font-weight: 900; font-size: 10px; line-height: 1; cursor: pointer;">-</button>' +
+            '<div id="po-max-trades-val-wrap" style="display: flex; align-items: center; gap: 2px; padding: 1px 4px; background: #020617; border: 1px solid rgba(245,158,11,0.35); color: #fde68a; border-radius: 4px; font-weight: 900; font-size: 8.5px;">' +
+              '<span id="po-max-trades-count">0 /</span>' +
+              '<input id="po-max-trades-input" type="number" min="0" step="1" value="10" title="Max Trades (0 = Unlimited)" style="width: 36px; background: transparent; border: none; color: inherit; font-family: monospace; font-weight: 900; font-size: 8.5px; text-align: center; outline: none; padding: 0;" />' +
+              '<span id="po-max-trades-inf" style="display: none; color: #34d399; font-weight: 900;">∞</span>' +
+            '</div>' +
+            '<button id="po-max-inc-btn" type="button" style="width: 17px; height: 17px; background: #1e293b; color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; font-weight: 900; font-size: 10px; line-height: 1; cursor: pointer;">+</button>' +
+            '<button id="po-max-reset-btn" type="button" title="Reset Trade Counter" style="height: 17px; padding: 0 5px; background: rgba(6,182,212,0.18); color: #67e8f9; border: 1px solid rgba(6,182,212,0.4); border-radius: 4px; font-weight: 900; font-size: 9px; line-height: 1; cursor: pointer;">↺</button>' +
+          '</div>' +
+        '</div>' +
+
         '<div id="po-footer-bar" class="po-inner-card" style="display: flex; justify-content: space-between; align-items: center; background: rgba(2,6,23,0.8); border: 1px solid rgba(255,255,255,0.06); padding: 4px 8px; border-radius: 8px; font-family: monospace; font-size: 7.5px;">' +
           '<div id="po-stats-summary-wrap" style="display: flex; align-items: center; gap: 5px; color: #cbd5e1;">' +
             '<span style="color: #34d399; font-weight: 900;" id="po-stats-winrate">87.5% WIN</span>' +
@@ -2160,9 +2630,23 @@
 
     mountRoot.appendChild(widget);
 
-    safeStorageGet(['poTheme', 'poOverlayMode', 'poOverlayPos'], (res) => {
+    safeStorageGet(['poTheme', 'poOverlayMode', 'poOverlayPos', 'poLicenseActivated', 'poLicenseKey', 'poMaxTradesLimit', 'poSessionTradesCount'], (res) => {
+      if (res.poLicenseActivated === true && res.poLicenseKey) {
+        licenseState = { loaded: true, activated: true, key: String(res.poLicenseKey) };
+      }
+      if (typeof res.poMaxTradesLimit === 'number' && res.poMaxTradesLimit >= 0) {
+        maxTradesLimit = Math.round(res.poMaxTradesLimit);
+      }
+      if (typeof res.poSessionTradesCount === 'number' && res.poSessionTradesCount >= 0) {
+        sessionTradesCount = Math.round(res.poSessionTradesCount);
+      }
       applyOverlayTheme(res.poTheme || 'dark');
       applyOverlayDisplayMode(res.poOverlayMode || overlayDisplayMode || 'pc');
+      applyLicenseGateUI();
+      if (licenseState.activated) {
+        toggleLShapeChartScanner(true);
+      }
+      updateMaxTradesOverlayUI();
       if (res.poOverlayPos && typeof res.poOverlayPos.left === 'number' && typeof res.poOverlayPos.top === 'number') {
         const rect = widget.getBoundingClientRect();
         const maxX = Math.max(4, window.innerWidth - rect.width - 4);
@@ -2197,8 +2681,9 @@
       });
     }
 
-    // Auto-display empty L-Shape scanner reticle on chart and sync real screen balance immediately
-    toggleLShapeChartScanner(true);
+    if (licenseState.activated) {
+      toggleLShapeChartScanner(true);
+    }
     updateOverlayStatsUI();
     syncOverlayBalanceDisplay(true);
     refreshOverlayTimerDisplay();
@@ -2210,7 +2695,17 @@
     let offsetY = 0;
 
     function beginOverlayDrag(clientX, clientY, targetEl) {
-      if (targetEl && (targetEl.tagName === 'BUTTON' || targetEl.closest && targetEl.closest('button'))) return false;
+      if (
+        targetEl &&
+        (targetEl.tagName === 'BUTTON' ||
+          targetEl.tagName === 'INPUT' ||
+          targetEl.tagName === 'TEXTAREA' ||
+          targetEl.tagName === 'SELECT' ||
+          targetEl.tagName === 'LABEL' ||
+          (targetEl.closest && targetEl.closest('button, input, textarea, select, label')))
+      ) {
+        return false;
+      }
       isDragging = true;
       if (header) header.style.cursor = 'grabbing';
       if (balDragBar) balDragBar.style.cursor = 'grabbing';
@@ -2272,12 +2767,102 @@
 
     const minBtn = document.getElementById('po-minimize-btn');
     const overlayBody = document.getElementById('po-widget-body');
+    const licenseGateEl = document.getElementById('po-license-gate');
     let isMin = false;
     if (minBtn) {
       minBtn.addEventListener('click', () => {
         isMin = !isMin;
-        if (overlayBody) overlayBody.style.display = isMin ? 'none' : 'flex';
         minBtn.textContent = isMin ? '➕' : '➖';
+        if (isMin) {
+          if (overlayBody) overlayBody.style.display = 'none';
+          if (licenseGateEl) licenseGateEl.style.display = 'none';
+        } else {
+          applyLicenseGateUI();
+        }
+      });
+    }
+
+    const licenseInput = document.getElementById('po-license-key-input');
+    const licenseActivateBtn = document.getElementById('po-license-activate-btn');
+    if (licenseActivateBtn && licenseInput) {
+      licenseInput.addEventListener('mousedown', (e) => e.stopPropagation());
+      licenseInput.addEventListener('touchstart', (e) => e.stopPropagation());
+      licenseInput.addEventListener('click', (e) => e.stopPropagation());
+      licenseActivateBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+      licenseActivateBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        verifyOverlayLicenseKey(licenseInput.value);
+      });
+      licenseInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          verifyOverlayLicenseKey(licenseInput.value);
+        }
+      });
+    }
+
+    const maxDecBtn = document.getElementById('po-max-dec-btn');
+    const maxIncBtn = document.getElementById('po-max-inc-btn');
+    const maxInput = document.getElementById('po-max-trades-input');
+    const maxResetBtn = document.getElementById('po-max-reset-btn');
+
+    function applyNewMaxTradesFromOverlay(val) {
+      maxTradesLimit = Math.max(0, Math.round(val));
+      persistMaxTradesState();
+      updateMaxTradesOverlayUI();
+      if (isMaxTradesReached() && botRunning) {
+        autoStopBotAtMaxTrades();
+      } else if (!isMaxTradesReached() && !isTradeCurrentlyActive && (currentLockedSignal || currentSignal)) {
+        updateOverlayUI(currentLockedSignal || currentSignal);
+      }
+    }
+
+    if (maxDecBtn) {
+      maxDecBtn.addEventListener('click', () => {
+        applyNewMaxTradesFromOverlay(maxTradesLimit - 1);
+      });
+    }
+
+    if (maxIncBtn) {
+      maxIncBtn.addEventListener('click', () => {
+        applyNewMaxTradesFromOverlay(maxTradesLimit + 1);
+      });
+    }
+
+    if (maxInput) {
+      maxInput.addEventListener('mousedown', (e) => e.stopPropagation());
+      maxInput.addEventListener('touchstart', (e) => e.stopPropagation());
+      maxInput.addEventListener('input', () => {
+        const raw = maxInput.value.trim();
+        if (raw === '') return;
+        const parsed = parseInt(raw, 10);
+        if (!isNaN(parsed) && parsed >= 0) {
+          applyNewMaxTradesFromOverlay(parsed);
+        }
+      });
+      maxInput.addEventListener('change', () => {
+        const parsed = parseInt(maxInput.value.trim(), 10);
+        const safe = !isNaN(parsed) && parsed >= 0 ? parsed : 0;
+        maxInput.value = String(safe);
+        applyNewMaxTradesFromOverlay(safe);
+      });
+      maxInput.addEventListener('blur', () => {
+        const parsed = parseInt(maxInput.value.trim(), 10);
+        const safe = !isNaN(parsed) && parsed >= 0 ? parsed : 0;
+        maxInput.value = String(safe);
+        applyNewMaxTradesFromOverlay(safe);
+      });
+    }
+
+    if (maxResetBtn) {
+      maxResetBtn.addEventListener('click', () => {
+        sessionTradesCount = 0;
+        persistMaxTradesState();
+        updateMaxTradesOverlayUI();
+        if (!isTradeCurrentlyActive && (currentLockedSignal || currentSignal)) {
+          updateOverlayUI(currentLockedSignal || currentSignal);
+        }
       });
     }
 
@@ -2306,6 +2891,10 @@
     const scanBtn = document.getElementById('po-scan-now-btn');
     if (scanBtn) {
       scanBtn.addEventListener('click', () => {
+        if (!licenseState.activated) {
+          applyLicenseGateUI();
+          return;
+        }
         scanBtn.style.transform = 'scale(0.95)';
         setTimeout(() => (scanBtn.style.transform = 'scale(1)'), 150);
         startOverlayLoading(getEffectiveTimeframe());
@@ -2322,7 +2911,16 @@
     const liveDot = document.getElementById('po-live-dot');
     if (powerBtn) {
       powerBtn.addEventListener('click', () => {
+        if (!licenseState.activated) {
+          applyLicenseGateUI();
+          return;
+        }
+        if (!botRunning && isMaxTradesReached()) {
+          autoStopBotAtMaxTrades();
+          return;
+        }
         botRunning = !botRunning;
+        safeStorageSet({ botStatus: botRunning ? 'RUNNING' : 'STOPPED' });
         if (statusText) {
           statusText.textContent = botRunning ? 'LIVE' : 'PAUSED';
           statusText.style.color = botRunning ? '#34d399' : '#fb7185';
@@ -2347,11 +2945,25 @@
       execPutBtn.addEventListener('click', () => executePocketOptionTrade('PUT'));
     }
 
-    scanMarketAndComputeSignal(false);
+    applyLicenseGateUI();
+    updateMaxTradesOverlayUI();
+    if (licenseState.activated) {
+      scanMarketAndComputeSignal(false);
+    }
     return true;
   }
 
   function executePocketOptionTrade(type) {
+    if (!licenseState.activated) {
+      applyLicenseGateUI();
+      return;
+    }
+
+    if (isMaxTradesReached()) {
+      autoStopBotAtMaxTrades();
+      return;
+    }
+
     if (activeUserAccount && activeUserAccount.status && activeUserAccount.status !== 'ACTIVE' && activeUserAccount.role !== 'ADMIN' && !activeUserAccount.approved) {
       const sigBox = document.getElementById('po-signal-box');
       if (sigBox) {
@@ -2393,6 +3005,32 @@
       if (clicked) break;
     }
 
+    sessionTradesCount += 1;
+    persistMaxTradesState();
+    updateMaxTradesOverlayUI();
+
+    const limitHitNow = isMaxTradesReached();
+    if (limitHitNow) {
+      botRunning = false;
+      overlayLoadingEndAt = 0;
+      overlayPendingSignal = false;
+      safeStorageSet({ botStatus: 'STOPPED' });
+      const statusText = document.getElementById('po-status-text');
+      const liveDot = document.getElementById('po-live-dot');
+      const powerBtn = document.getElementById('po-power-btn');
+      const isMob = overlayDisplayMode === 'mobile';
+      if (statusText) {
+        statusText.textContent = 'MAX LIMIT';
+        statusText.style.color = '#fb7185';
+      }
+      if (liveDot) liveDot.style.background = '#f43f5e';
+      if (powerBtn) {
+        powerBtn.textContent = isMob ? '▶ START' : 'START BOT';
+        powerBtn.style.background = '#ef4444';
+        powerBtn.style.color = '#ffffff';
+      }
+    }
+
     safeRuntimeSend({ type: 'MANUAL_TRADE', direction: type, amount: currentStake });
 
     isTradeCurrentlyActive = true;
@@ -2419,8 +3057,12 @@
       tradeStats.pnl = tradeStats.profitToday;
 
       cooldownCandlesRemaining = 1;
-      startOverlayLoading(getEffectiveTimeframe());
       safeStorageSet({ overlayTradeStats: tradeStats, tradeStats: tradeStats });
+      if (isMaxTradesReached()) {
+        autoStopBotAtMaxTrades();
+      } else {
+        startOverlayLoading(getEffectiveTimeframe());
+      }
     }, 8000);
   }
 
@@ -2559,6 +3201,17 @@
     if (pairEl && activePair) pairEl.textContent = activePair;
     syncOverlayBalanceDisplay(false);
 
+    if (!licenseState.activated) {
+      applyLicenseGateUI();
+      return;
+    }
+
+    if (isMaxTradesReached()) {
+      if (botRunning) autoStopBotAtMaxTrades();
+      refreshOverlayTimerDisplay();
+      return;
+    }
+
     // 3. Check if calibrated LOADING window just completed
     const loadingRem = getOverlayLoadingRemSec();
     if (loadingRem === 0 && overlayPendingSignal) {
@@ -2690,6 +3343,23 @@
           sendResponse({ success: true });
           return false;
         }
+        if (msg.type === 'PO_UPDATE_MAX_TRADES') {
+          if (typeof msg.maxTradesLimit === 'number' && msg.maxTradesLimit >= 0) {
+            maxTradesLimit = Math.round(msg.maxTradesLimit);
+          }
+          if (typeof msg.sessionTradesCount === 'number' && msg.sessionTradesCount >= 0) {
+            sessionTradesCount = Math.round(msg.sessionTradesCount);
+          }
+          persistMaxTradesState();
+          updateMaxTradesOverlayUI();
+          if (isMaxTradesReached() && botRunning) {
+            autoStopBotAtMaxTrades();
+          } else if (!isMaxTradesReached() && !isTradeCurrentlyActive && (currentLockedSignal || currentSignal)) {
+            updateOverlayUI(currentLockedSignal || currentSignal);
+          }
+          sendResponse({ success: true });
+          return false;
+        }
         sendResponse({ ok: true });
       } catch (e) {
         sendResponse({ ok: false });
@@ -2697,4 +3367,36 @@
       return false;
     });
   }
+
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== 'local') return;
+        let touchedMax = false;
+        if (changes.poMaxTradesLimit && typeof changes.poMaxTradesLimit.newValue === 'number') {
+          maxTradesLimit = Math.max(0, Math.round(changes.poMaxTradesLimit.newValue));
+          try { localStorage.setItem(LOCAL_MAX_TRADES_KEY, String(maxTradesLimit)); } catch (e) {}
+          touchedMax = true;
+        }
+        if (changes.poSessionTradesCount && typeof changes.poSessionTradesCount.newValue === 'number') {
+          sessionTradesCount = Math.max(0, Math.round(changes.poSessionTradesCount.newValue));
+          try { localStorage.setItem(LOCAL_SESSION_TRADES_KEY, String(sessionTradesCount)); } catch (e) {}
+          touchedMax = true;
+        }
+        if (changes.poLicenseActivated && changes.poLicenseActivated.newValue === true) {
+          licenseState.activated = true;
+          licenseState.loaded = true;
+          applyLicenseGateUI();
+        }
+        if (touchedMax) {
+          updateMaxTradesOverlayUI();
+          if (isMaxTradesReached() && botRunning) {
+            autoStopBotAtMaxTrades();
+          } else if (!isMaxTradesReached() && !isTradeCurrentlyActive && (currentLockedSignal || currentSignal)) {
+            updateOverlayUI(currentLockedSignal || currentSignal);
+          }
+        }
+      });
+    }
+  } catch (e) {}
 })();

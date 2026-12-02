@@ -237,6 +237,7 @@ export interface UserAccount {
   demoBalance?: number;
   accountType?: 'REAL' | 'DEMO';
   cardDetails?: CardDetails;
+  licenseKey?: string;
 }
 
 export interface CardDetails {
@@ -258,6 +259,22 @@ export interface PromoCode {
   maxUses?: number;
   description?: string;
   createdAt: string;
+}
+
+export type LicenseStatus = 'ACTIVE' | 'REVOKED';
+
+export interface LicenseKey {
+  id: string;
+  licenseKey: string;
+  status: LicenseStatus;
+  ownerEmail?: string;
+  plan?: string;
+  maxActivations: number;
+  activationCount: number;
+  createdAt: string;
+  activatedAt?: string;
+  expiresAt?: string;
+  notes?: string;
 }
 
 export interface CryptoPaymentRequest {

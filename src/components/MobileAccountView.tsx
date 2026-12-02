@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   User,
   Mail,
@@ -18,6 +18,7 @@ import {
   Brain,
   BarChart3,
   ChevronRight,
+  Key,
 } from 'lucide-react';
 import {
   UserAccount,
@@ -27,6 +28,7 @@ import {
   OFFICIAL_USDT_TRC20_ADDRESS,
   isAdminEmail,
 } from '../types';
+import { authService } from '../services/authService';
 import { NavTabType } from './Navbar';
 
 interface MobileAccountViewProps {
@@ -67,9 +69,46 @@ export const MobileAccountView: React.FC<MobileAccountViewProps> = ({
   setActiveTab,
 }) => {
   const [copiedWallet, setCopiedWallet] = useState(false);
+  const [copiedLicense, setCopiedLicense] = useState(false);
 
   const isAdmin = isAdminEmail(currentUser?.email) || currentUser?.role === 'ADMIN';
   const isApproved = isAdmin || (currentUser && currentUser.status === 'ACTIVE');
+
+  const resolvedLocalLicense =
+    currentUser?.licenseKey ||
+    (currentUser?.email ? authService.getLicenseForUser(currentUser.email)?.licenseKey : '') ||
+    '';
+  const [fetchedLicenseKey, setFetchedLicenseKey] = useState<string>(resolvedLocalLicense);
+  const [licenseStatusLabel, setLicenseStatusLabel] = useState<string>('ACTIVE');
+
+  useEffect(() => {
+    if (!isApproved || !currentUser?.email) {
+      setFetchedLicenseKey('');
+      return;
+    }
+    const localMatch = currentUser.email ? authService.getLicenseForUser(currentUser.email) : null;
+    const initialKey = currentUser.licenseKey || localMatch?.licenseKey || '';
+    if (initialKey) {
+      setFetchedLicenseKey(initialKey);
+      setLicenseStatusLabel(localMatch?.status || 'ACTIVE');
+    } else {
+      authService.fetchMyLicense(currentUser.email).then((res) => {
+        if (res.success && res.licenseKey) {
+          setFetchedLicenseKey(res.licenseKey);
+          setLicenseStatusLabel(res.status || 'ACTIVE');
+        }
+      });
+    }
+  }, [isApproved, currentUser?.email, currentUser?.licenseKey]);
+
+  const userLicenseKey = currentUser?.licenseKey || fetchedLicenseKey;
+
+  const handleCopyLicense = () => {
+    if (!userLicenseKey) return;
+    navigator.clipboard.writeText(userLicenseKey);
+    setCopiedLicense(true);
+    setTimeout(() => setCopiedLicense(false), 2000);
+  };
 
   const handleCopyAddress = () => {
     navigator.clipboard.writeText(OFFICIAL_USDT_TRC20_ADDRESS);
@@ -244,6 +283,51 @@ export const MobileAccountView: React.FC<MobileAccountViewProps> = ({
                 {OFFICIAL_USDT_TRC20_ADDRESS}
               </div>
             </div>
+
+            {isApproved && userLicenseKey && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 space-y-1.5">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="text-amber-300 font-bold flex items-center gap-1.5">
+                    <Key className="w-3.5 h-3.5" />
+                    <span>Overlay License Number</span>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                        licenseStatusLabel === 'REVOKED'
+                          ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                          : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                      }`}
+                    >
+                      {licenseStatusLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyLicense}
+                      className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-semibold cursor-pointer"
+                    >
+                      {copiedLicense ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span className="text-emerald-400">Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div className="font-mono text-sm font-black tracking-wider text-amber-200 select-all">
+                  {userLicenseKey}
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Enter once on Pocket Option overlay first install to unlock auto-trading.
+                </p>
+              </div>
+            )}
 
             {currentUser?.txid && (
               <div className="flex items-center justify-between gap-2 text-xs py-1 border-b border-slate-800/60">

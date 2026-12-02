@@ -115,6 +115,19 @@
         </button>
       </section>
 
+      <!-- Active User Personal Overlay License Number Bar -->
+      <section id="popupUserLicenseBar" class="hidden bg-amber-500/10 border border-amber-500/35 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px]">
+        <div class="min-w-0">
+          <div class="flex items-center gap-1">
+            <span class="text-[8px] font-bold uppercase tracking-wider text-amber-300">🔑 Overlay License</span>
+          </div>
+          <span id="popupUserLicenseKeyText" class="font-mono font-black text-amber-200 tracking-wider block truncate select-all">--</span>
+        </div>
+        <button id="popupCopyUserLicenseBtn" type="button" class="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 rounded font-bold text-[9px] cursor-pointer shrink-0">
+          Copy
+        </button>
+      </section>
+
       <!-- 🔒 SIGNAL LOCKED CARD (Shown only when user is PENDING / UNPAID) -->
       <div id="signalLockedOverlay" class="hidden bg-gradient-to-b from-blue-950/80 via-slate-900 to-indigo-950/90 border-2 border-amber-500/40 rounded-2xl p-3 text-center space-y-2 shadow-2xl">
         <div class="w-8 h-8 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center mx-auto text-base">
@@ -324,6 +337,20 @@
               <button id="manualPutBtn" class="py-2 px-3 bg-rose-500 hover:bg-rose-400 text-white font-black text-xs rounded-xl shadow transition flex items-center justify-center gap-1 cursor-pointer">
                 ▼ LOWER (PUT)
               </button>
+            </div>
+          </div>
+
+          <div class="bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-1.5 flex items-center justify-between text-[9px] font-mono">
+            <span class="text-amber-300 font-bold uppercase tracking-wider">🛑 MAX TRADES:</span>
+            <div class="flex items-center gap-1">
+              <button id="popupMaxTradesDecBtn" type="button" class="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-black cursor-pointer">-</button>
+              <div id="popupMaxTradesWrap" class="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-950 border border-amber-500/30 text-amber-300 font-black">
+                <span id="popupMaxTradesCountText">0 /</span>
+                <input id="popupMaxTradesInput" type="number" min="0" step="1" value="10" title="Max Trades (0 = Unlimited)" class="w-10 bg-transparent text-center font-mono font-black outline-none text-amber-200" />
+                <span id="popupMaxTradesInfBadge" class="hidden text-emerald-400">∞</span>
+              </div>
+              <button id="popupMaxTradesIncBtn" type="button" class="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-black cursor-pointer">+</button>
+              <button id="popupMaxTradesResetBtn" type="button" title="Reset Trade Counter" class="px-1.5 h-5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 font-black cursor-pointer">↺</button>
             </div>
           </div>
 
@@ -558,8 +585,65 @@
       </div>
 
       <!-- Admin User List Scroll -->
-      <div id="adminUserListScroll" class="space-y-1.5 max-h-[260px] overflow-y-auto pr-0.5">
+      <div id="adminUserListScroll" class="space-y-1.5 max-h-[180px] overflow-y-auto pr-0.5">
         <!-- Dynamically populated user cards -->
+      </div>
+
+      <!-- Admin License Key Generator & Manager -->
+      <div id="adminLicenseGeneratorBox" class="bg-slate-900/95 border border-amber-500/40 rounded-xl p-2.5 space-y-2 text-[10px]">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-1">
+          <span class="font-black text-amber-300 flex items-center gap-1">
+            <span>🔑</span> <span>Overlay License Keys</span>
+          </span>
+          <button id="adminGenRandomLicenseBtn" type="button" class="text-[8.5px] font-bold text-cyan-400 hover:text-cyan-300 cursor-pointer">
+            🎲 Random Key
+          </button>
+        </div>
+
+        <form id="adminGenerateLicenseForm" class="space-y-1.5">
+          <input
+            id="adminLicenseKeyInput"
+            type="text"
+            placeholder="PO-XXXX-XXXX-XXXX"
+            required
+            class="w-full bg-slate-950 border border-slate-800 text-amber-300 px-2 py-1 rounded text-[10px] font-mono font-black uppercase tracking-wider outline-none focus:border-amber-500"
+          />
+          <div class="grid grid-cols-2 gap-1.5">
+            <input
+              id="adminLicenseMaxAct"
+              type="number"
+              min="0"
+              value="1"
+              placeholder="Max Uses (0=∞)"
+              class="w-full bg-slate-950 border border-slate-800 text-slate-200 px-2 py-1 rounded text-[9px] font-mono outline-none focus:border-amber-500"
+            />
+            <input
+              id="adminLicenseNotes"
+              type="text"
+              placeholder="Note (Optional)"
+              class="w-full bg-slate-950 border border-slate-800 text-slate-200 px-2 py-1 rounded text-[9px] outline-none focus:border-amber-500"
+            />
+          </div>
+          <button
+            id="adminCreateLicenseSubmitBtn"
+            type="submit"
+            class="w-full py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[9px] rounded-lg transition cursor-pointer uppercase"
+          >
+            🔑 Generate & Sync License Key
+          </button>
+        </form>
+
+        <button
+          id="adminSyncActiveLicensesBtn"
+          type="button"
+          class="w-full py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 font-black text-[9px] rounded-lg transition cursor-pointer uppercase"
+        >
+          ⚡ Issue Keys for All Active Users
+        </button>
+
+        <div id="adminLicenseListScroll" class="space-y-1 max-h-[150px] overflow-y-auto pr-0.5">
+          <!-- Dynamically populated license keys -->
+        </div>
       </div>
     </div>
   </div>

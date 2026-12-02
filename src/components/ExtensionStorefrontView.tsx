@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { ExtensionPopupView } from './ExtensionPopupView';
 import { HowItWorksBanner } from './HowItWorksBanner';
 import { TrustAndProofSection } from './TrustAndProofSection';
@@ -13,6 +13,7 @@ import {
   ADMIN_EMAIL,
   isAdminEmail,
 } from '../types';
+import { authService } from '../services/authService';
 import {
   Download,
   CreditCard,
@@ -30,6 +31,9 @@ import {
   Flame,
   Globe,
   Lock,
+  Key,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 interface ExtensionStorefrontViewProps {
@@ -82,7 +86,43 @@ export const ExtensionStorefrontView: React.FC<ExtensionStorefrontViewProps> = (
   showScanningZone = true,
 }) => {
   const isAdmin = isAdminEmail(currentUser?.email) || currentUser?.role === 'ADMIN';
-  const isActive = currentUser && currentUser.status === 'ACTIVE';
+  const isActive = Boolean(currentUser && (currentUser.status === 'ACTIVE' || currentUser.approved));
+  const isApproved = isActive || isAdmin;
+
+  const [fetchedLicenseKey, setFetchedLicenseKey] = useState<string>('');
+  const [copiedLicense, setCopiedLicense] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!currentUser || !isApproved) {
+      setFetchedLicenseKey('');
+      return;
+    }
+    const localMatch = currentUser.email ? authService.getLicenseForUser(currentUser.email) : null;
+    const initial = currentUser.licenseKey || localMatch?.licenseKey || '';
+    if (initial) {
+      setFetchedLicenseKey(initial);
+    } else if (currentUser.email) {
+      authService.fetchMyLicense(currentUser.email).then((res) => {
+        if (!cancelled && res.success && res.licenseKey) {
+          setFetchedLicenseKey(res.licenseKey);
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.email, currentUser?.licenseKey, isApproved]);
+
+  const userLicenseKey = isApproved ? (currentUser?.licenseKey || fetchedLicenseKey || '') : '';
+
+  const handleCopyLicense = () => {
+    if (!userLicenseKey) return;
+    navigator.clipboard?.writeText(userLicenseKey).catch(() => {});
+    setCopiedLicense(true);
+    setTimeout(() => setCopiedLicense(false), 2000);
+  };
+
   return (
     <div className="w-full max-w-7xl mx-auto space-y-6 sm:space-y-10 px-1 sm:px-4 py-2 sm:py-4 overflow-x-hidden">
       
@@ -138,7 +178,7 @@ export const ExtensionStorefrontView: React.FC<ExtensionStorefrontViewProps> = (
 
               <button
                 onClick={() => {
-                  if (isActive || isAdmin) {
+                  if (isApproved) {
                     onDownloadZip();
                   } else {
                     onOpenPayment();
@@ -147,9 +187,45 @@ export const ExtensionStorefrontView: React.FC<ExtensionStorefrontViewProps> = (
                 className="w-full sm:w-auto px-6 py-3.5 bg-slate-900 hover:bg-slate-800 text-emerald-400 font-extrabold text-sm rounded-2xl border border-emerald-500/40 shadow-lg transition active:scale-95 flex items-center justify-center gap-2 min-h-[48px] cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>{isActive || isAdmin ? 'Download Extension v3.4.0 .ZIP (Unlocked)' : 'Unlock Extension v3.4.0 .ZIP ($50 USDT)'}</span>
+                <span>{isApproved ? 'Download Extension v3.4.0 .ZIP (Unlocked)' : 'Unlock Extension v3.4.0 .ZIP ($50 USDT)'}</span>
               </button>
             </div>
+
+            {/* Active Overlay License Number Quick Copy Card */}
+            {isApproved && userLicenseKey && (
+              <div className="bg-slate-950/90 border border-amber-500/40 rounded-2xl p-3.5 max-w-xl mx-auto lg:mx-0 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-lg">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                    <Key className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                      Overlay License Number
+                    </div>
+                    <div className="font-mono text-sm sm:text-base font-black text-amber-200 tracking-wider select-all truncate">
+                      {userLicenseKey}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyLicense}
+                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-extrabold transition cursor-pointer shrink-0 min-h-[38px]"
+                >
+                  {copiedLicense ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-emerald-300">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy License</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
 
             {/* Trust Highlights */}
             <div className="grid grid-cols-3 gap-3 pt-4 border-t border-slate-800/80 text-center lg:text-left">
@@ -227,13 +303,13 @@ export const ExtensionStorefrontView: React.FC<ExtensionStorefrontViewProps> = (
       <section className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
         <div className="text-center space-y-2 max-w-2xl mx-auto">
           <span className={`text-xs font-mono font-extrabold px-3 py-1 rounded-full border ${
-            isActive || isAdmin
+            isApproved
               ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
               : currentUser?.status === 'PENDING'
               ? 'bg-amber-500/20 text-amber-400 border-amber-500/40 animate-pulse'
               : 'bg-blue-500/10 text-blue-400 border-blue-500/30'
           }`}>
-            {isActive || isAdmin
+            {isApproved
               ? '✓ LIFETIME LICENSE APPROVED'
               : currentUser?.status === 'PENDING'
               ? '⏳ PAYMENT UNDER ADMIN REVIEW'
@@ -243,7 +319,7 @@ export const ExtensionStorefrontView: React.FC<ExtensionStorefrontViewProps> = (
             Chrome Extension Download Center
           </h2>
           <p className="text-xs sm:text-sm text-slate-400">
-            {isActive || isAdmin
+            {isApproved
               ? 'Your account is approved! Download your Chrome Extension ZIP package below.'
               : currentUser?.status === 'PENDING'
               ? 'Your $50 USDT payment was submitted. Once Admin approves it, your download unlocks automatically.'
@@ -254,8 +330,8 @@ export const ExtensionStorefrontView: React.FC<ExtensionStorefrontViewProps> = (
         <div className="max-w-2xl mx-auto bg-slate-950 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6 text-slate-200">
           
           {/* Status Banner */}
-          {(isActive || isAdmin) ? (
-            <div className="bg-emerald-950/60 border border-emerald-500/50 rounded-xl p-4 text-emerald-300 space-y-2">
+          {isApproved ? (
+            <div className="bg-emerald-950/60 border border-emerald-500/50 rounded-xl p-4 text-emerald-300 space-y-3">
               <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-400">
                 <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
                 <span>LICENSE UNLOCKED & ADMIN APPROVED</span>
@@ -263,6 +339,36 @@ export const ExtensionStorefrontView: React.FC<ExtensionStorefrontViewProps> = (
               <p className="text-xs text-slate-300">
                 Your account ({currentUser?.email || 'Admin'}) has full lifetime access. You can now download and install the Chrome Extension package.
               </p>
+              {userLicenseKey && (
+                <div className="bg-slate-950/90 border border-amber-500/40 rounded-xl p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                      <Key className="w-3.5 h-3.5" />
+                      Your Overlay License Number
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyLicense}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      {copiedLicense ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-400" />
+                          <span className="text-emerald-300">Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="font-mono text-sm font-black text-amber-200 tracking-wider select-all">
+                    {userLicenseKey}
+                  </div>
+                </div>
+              )}
             </div>
           ) : currentUser?.status === 'PENDING' ? (
             <div className="bg-amber-950/60 border border-amber-500/50 rounded-xl p-4 text-amber-300 space-y-2">

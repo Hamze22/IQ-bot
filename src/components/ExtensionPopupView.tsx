@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BotStatus, ExecutionMode, ExpiryTime, Signal, TradingSettings, UserAccount, ADMIN_EMAIL, OFFICIAL_USDT_TRC20_ADDRESS, isAdminEmail } from '../types';
+import { BotStatus, ExecutionMode, ExpiryTime, Signal, TradingSettings, UserAccount, LicenseKey, ADMIN_EMAIL, OFFICIAL_USDT_TRC20_ADDRESS, isAdminEmail } from '../types';
 import { authService } from '../services/authService';
 import { ConfidenceCircleGauge } from './ConfidenceCircleGauge';
 import { RsiGauge } from './RsiGauge';
@@ -204,7 +204,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
   };
 
   // Admin Dashboard States
-  const [adminSubTab, setAdminSubTab] = useState<'users' | 'payments' | 'create'>('users');
+  const [adminSubTab, setAdminSubTab] = useState<'users' | 'payments' | 'licenses' | 'create'>('users');
   const [adminSearch, setAdminSearch] = useState('');
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editingBalance, setEditingBalance] = useState<string>('');
@@ -216,9 +216,24 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
   const [newUserStatus, setNewUserStatus] = useState<'ACTIVE' | 'PENDING' | 'UNPAID'>('ACTIVE');
   const [newUserBalance, setNewUserBalance] = useState<string>('500');
 
+  // License Key Generator State
+  const [newLicenseKeyInput, setNewLicenseKeyInput] = useState(() => authService.generateLicenseKeyCode());
+  const [newLicenseMaxAct, setNewLicenseMaxAct] = useState('1');
+  const [newLicenseNotes, setNewLicenseNotes] = useState('');
+  const [isSyncingAllLicenses, setIsSyncingAllLicenses] = useState(false);
+
+  // Active User Personal License Number
+  const [myLicenseKey, setMyLicenseKey] = useState<string>(() => {
+    if (!activeUser?.email) return '';
+    return activeUser.licenseKey || authService.getLicenseForUser(activeUser.email)?.licenseKey || '';
+  });
+  const [myLicenseStatus, setMyLicenseStatus] = useState<string>('ACTIVE');
+  const [copiedMyLicense, setCopiedMyLicense] = useState(false);
+
   // Admin Lists State
   const [usersList, setUsersList] = useState<UserAccount[]>(() => authService.getUsers());
   const [paymentsList, setPaymentsList] = useState(() => authService.getPaymentRequests());
+  const [licensesList, setLicensesList] = useState<LicenseKey[]>(() => authService.getLicenses());
   const [isSyncingAdmin, setIsSyncingAdmin] = useState(false);
 
   const refreshAdminData = async () => {
@@ -230,8 +245,29 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
     }
     setUsersList([...authService.getUsers()]);
     setPaymentsList([...authService.getPaymentRequests()]);
+    setLicensesList([...authService.getLicenses()]);
     setTimeout(() => setIsSyncingAdmin(false), 600);
   };
+
+  useEffect(() => {
+    if (!isAccountActive || !activeUser?.email) {
+      setMyLicenseKey('');
+      return;
+    }
+    const localLic = authService.getLicenseForUser(activeUser.email);
+    const resolved = activeUser.licenseKey || localLic?.licenseKey || '';
+    if (resolved) {
+      setMyLicenseKey(resolved);
+      setMyLicenseStatus(localLic?.status || 'ACTIVE');
+    } else {
+      authService.fetchMyLicense(activeUser.email).then((res) => {
+        if (res.success && res.licenseKey) {
+          setMyLicenseKey(res.licenseKey);
+          setMyLicenseStatus(res.status || 'ACTIVE');
+        }
+      });
+    }
+  }, [isAccountActive, activeUser?.email, activeUser?.licenseKey, licensesList]);
 
   useEffect(() => {
     refreshAdminData();
@@ -597,6 +633,45 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                 LIVE SYNC
               </span>
             </div>
+
+            {/* Active User Personal Overlay License Key Card */}
+            {isAccountActive && activeUser && myLicenseKey && (
+              <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <Key className="w-3 h-3 text-amber-400 shrink-0" />
+                    <span className="text-[8px] font-bold uppercase tracking-wider text-amber-300">
+                      Your Overlay License
+                    </span>
+                    <span
+                      className={`text-[7.5px] font-mono font-bold px-1 rounded ${
+                        myLicenseStatus === 'REVOKED'
+                          ? 'bg-rose-500/20 text-rose-400'
+                          : 'bg-emerald-500/20 text-emerald-400'
+                      }`}
+                    >
+                      {myLicenseStatus}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono font-black text-amber-200 tracking-wider block mt-0.5 truncate select-all">
+                    {myLicenseKey}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(myLicenseKey);
+                    setCopiedMyLicense(true);
+                    showSafeToast(`Copied ${myLicenseKey}`, 'success');
+                    setTimeout(() => setCopiedMyLicense(false), 2000);
+                  }}
+                  className="px-2 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 rounded-lg text-[9px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedMyLicense ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedMyLicense ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            )}
 
             {/* Bot Status Card */}
             <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 flex items-center justify-between shadow-lg">
@@ -1282,24 +1357,30 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                   </div>
 
                   {/* Admin Sub Navigation */}
-                  <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[10px] font-bold">
+                  <div className="grid grid-cols-4 gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[9px] font-bold">
                     <button
                       onClick={() => setAdminSubTab('users')}
-                      className={`flex-1 py-1 rounded text-center transition cursor-pointer ${adminSubTab === 'users' ? 'bg-blue-600 text-white font-black' : 'text-slate-400 hover:text-slate-200'}`}
+                      className={`py-1 rounded text-center transition cursor-pointer ${adminSubTab === 'users' ? 'bg-blue-600 text-white font-black' : 'text-slate-400 hover:text-slate-200'}`}
                     >
                       👥 Users ({usersList.length})
                     </button>
                     <button
                       onClick={() => setAdminSubTab('payments')}
-                      className={`flex-1 py-1 rounded text-center transition cursor-pointer ${adminSubTab === 'payments' ? 'bg-blue-600 text-white font-black' : 'text-slate-400 hover:text-slate-200'}`}
+                      className={`py-1 rounded text-center transition cursor-pointer ${adminSubTab === 'payments' ? 'bg-blue-600 text-white font-black' : 'text-slate-400 hover:text-slate-200'}`}
                     >
-                      💳 Payments ({paymentsList.filter(p => p.status === 'PENDING').length})
+                      💳 Pay ({paymentsList.filter(p => p.status === 'PENDING').length})
+                    </button>
+                    <button
+                      onClick={() => setAdminSubTab('licenses')}
+                      className={`py-1 rounded text-center transition cursor-pointer ${adminSubTab === 'licenses' ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-400 hover:text-slate-200'}`}
+                    >
+                      🔑 Keys ({licensesList.filter(l => l.status === 'ACTIVE').length})
                     </button>
                     <button
                       onClick={() => setAdminSubTab('create')}
-                      className={`flex-1 py-1 rounded text-center transition cursor-pointer ${adminSubTab === 'create' ? 'bg-blue-600 text-white font-black' : 'text-slate-400 hover:text-slate-200'}`}
+                      className={`py-1 rounded text-center transition cursor-pointer ${adminSubTab === 'create' ? 'bg-blue-600 text-white font-black' : 'text-slate-400 hover:text-slate-200'}`}
                     >
-                      ➕ Add User
+                      ➕ User
                     </button>
                   </div>
                 </div>
@@ -1469,6 +1550,139 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                         </div>
                       ))
                     )}
+                  </div>
+                )}
+
+                {/* Sub Tab: Licenses */}
+                {adminSubTab === 'licenses' && (
+                  <div className="space-y-2 text-[10px]">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const res = authService.createLicenseKey({
+                          licenseKey: newLicenseKeyInput.trim() || undefined,
+                          maxActivations: Number(newLicenseMaxAct) > 0 ? Number(newLicenseMaxAct) : 0,
+                          notes: newLicenseNotes.trim(),
+                        });
+                        if (res.success && res.license) {
+                          showSafeToast(`✓ License key generated: ${res.license.licenseKey}`, 'success');
+                          setNewLicenseKeyInput(authService.generateLicenseKeyCode());
+                          setNewLicenseNotes('');
+                          refreshAdminData();
+                        } else {
+                          showSafeToast(res.error || 'Invalid license key.', 'error');
+                        }
+                      }}
+                      className="bg-slate-900 border border-amber-500/30 rounded-lg p-2 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-amber-300 flex items-center gap-1">
+                          <Key className="w-3 h-3" /> Generate Overlay License Key
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setNewLicenseKeyInput(authService.generateLicenseKeyCode())}
+                          className="text-[9px] text-cyan-400 hover:text-cyan-300 font-bold cursor-pointer"
+                        >
+                          🎲 Random
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        required
+                        value={newLicenseKeyInput}
+                        onChange={(e) => setNewLicenseKeyInput(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))}
+                        placeholder="PO-XXXX-XXXX-XXXX"
+                        className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-amber-300 font-mono font-black tracking-wider text-[10px]"
+                      />
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          value={newLicenseMaxAct}
+                          onChange={(e) => setNewLicenseMaxAct(e.target.value)}
+                          placeholder="Max uses (0=∞)"
+                          className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200 font-mono text-[9px]"
+                        />
+                        <input
+                          type="text"
+                          value={newLicenseNotes}
+                          onChange={(e) => setNewLicenseNotes(e.target.value)}
+                          placeholder="Note (Optional)"
+                          className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200 text-[9px]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        className="w-full py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] rounded transition cursor-pointer"
+                      >
+                        🔑 CREATE LICENSE KEY
+                      </button>
+                    </form>
+
+                    <button
+                      type="button"
+                      disabled={isSyncingAllLicenses}
+                      onClick={async () => {
+                        setIsSyncingAllLicenses(true);
+                        try {
+                          const res = await authService.syncAllActiveLicensesFromServer();
+                          await refreshAdminData();
+                          showSafeToast(`✓ Active licenses synced (${res.issuedCount} new key(s) issued)`, 'success');
+                        } catch {
+                          showSafeToast('Could not sync active licenses.', 'error');
+                        } finally {
+                          setIsSyncingAllLicenses(false);
+                        }
+                      }}
+                      className="w-full py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-black text-[9.5px] rounded-lg transition cursor-pointer disabled:opacity-60"
+                    >
+                      {isSyncingAllLicenses ? '⏳ Issuing Keys for Active Users...' : '⚡ Issue Keys for All Active Users'}
+                    </button>
+
+                    <div className="space-y-1.5 max-h-[200px] overflow-y-auto pr-1">
+                      {licensesList.map((lic) => (
+                        <div key={lic.id || lic.licenseKey} className="bg-slate-900 border border-slate-800 rounded-lg p-2 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-black text-amber-300 text-[10px] truncate">{lic.licenseKey}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(lic.licenseKey);
+                                  showSafeToast(`Copied ${lic.licenseKey}`, 'success');
+                                }}
+                                className="text-slate-400 hover:text-white cursor-pointer"
+                                title="Copy License Number"
+                              >
+                                <Copy className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                            <div className="text-[8px] text-slate-400 font-mono truncate">
+                              {lic.ownerEmail || 'Unassigned'} • Uses: {lic.activationCount || 0}/{lic.maxActivations > 0 ? lic.maxActivations : '∞'} • {lic.status}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => { authService.toggleLicenseStatus(lic.id); refreshAdminData(); }}
+                              className={`px-1.5 py-0.5 rounded text-[8px] font-bold cursor-pointer ${
+                                lic.status === 'ACTIVE' ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'
+                              }`}
+                            >
+                              {lic.status === 'ACTIVE' ? 'Revoke' : 'Enable'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { authService.deleteLicenseKey(lic.id); refreshAdminData(); }}
+                              className="p-1 text-rose-400 hover:bg-rose-950 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 

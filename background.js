@@ -38,7 +38,8 @@ chrome.runtime.onInstalled.addListener(() => {
     active: true,
     password: 'vip12345',
     plan: 'LIFETIME',
-    balance: 2500.00
+    balance: 2500.00,
+    licenseKey: 'PO-VIP1-2026-8899'
   };
   chrome.storage.local.get(['activeUser'], (res) => {
     const _err = chrome.runtime && chrome.runtime.lastError;

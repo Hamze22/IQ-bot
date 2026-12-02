@@ -11,7 +11,8 @@ const DEFAULT_ACTIVE_USER = {
   active: true,
   password: 'vip12345',
   plan: 'LIFETIME',
-  balance: 2500.00
+  balance: 2500.00,
+  licenseKey: 'PO-VIP1-2026-8899'
 };
 
 const DEFAULT_SEEDED_USERS = [
@@ -25,7 +26,8 @@ const DEFAULT_SEEDED_USERS = [
     active: true,
     password: 'vip12345',
     plan: 'LIFETIME',
-    balance: 2500.00
+    balance: 2500.00,
+    licenseKey: 'PO-VIP1-2026-8899'
   },
   {
     id: 'usr_somfxstore_gmail_com',
@@ -125,6 +127,28 @@ document.addEventListener('DOMContentLoaded', async () => {
   const adminNewUserPlan = document.getElementById('adminNewUserPlan');
   const adminNewUserStatus = document.getElementById('adminNewUserStatus');
   const adminAddUserSubmitBtn = document.getElementById('adminAddUserSubmitBtn');
+  const adminGenRandomLicenseBtn = document.getElementById('adminGenRandomLicenseBtn');
+  const adminGenerateLicenseForm = document.getElementById('adminGenerateLicenseForm');
+  const adminLicenseKeyInput = document.getElementById('adminLicenseKeyInput');
+  const adminLicenseMaxAct = document.getElementById('adminLicenseMaxAct');
+  const adminLicenseNotes = document.getElementById('adminLicenseNotes');
+  const adminCreateLicenseSubmitBtn = document.getElementById('adminCreateLicenseSubmitBtn');
+  const adminSyncActiveLicensesBtn = document.getElementById('adminSyncActiveLicensesBtn');
+  const adminLicenseListScroll = document.getElementById('adminLicenseListScroll');
+
+  // Personal User License Display Elements
+  const popupUserLicenseBar = document.getElementById('popupUserLicenseBar');
+  const popupUserLicenseKeyText = document.getElementById('popupUserLicenseKeyText');
+  const popupCopyUserLicenseBtn = document.getElementById('popupCopyUserLicenseBtn');
+
+  // Max Trades Controls Elements
+  const popupMaxTradesDecBtn = document.getElementById('popupMaxTradesDecBtn');
+  const popupMaxTradesWrap = document.getElementById('popupMaxTradesWrap');
+  const popupMaxTradesCountText = document.getElementById('popupMaxTradesCountText');
+  const popupMaxTradesInput = document.getElementById('popupMaxTradesInput');
+  const popupMaxTradesInfBadge = document.getElementById('popupMaxTradesInfBadge');
+  const popupMaxTradesIncBtn = document.getElementById('popupMaxTradesIncBtn');
+  const popupMaxTradesResetBtn = document.getElementById('popupMaxTradesResetBtn');
 
   // History and Settings Elements
   const historyListContainer = document.getElementById('historyListContainer');
@@ -297,13 +321,111 @@ document.addEventListener('DOMContentLoaded', async () => {
   let isScanningMarket = false;
   const FIRESTORE_PROJECT_ID = 'gen-lang-client-0881860234';
   const FIRESTORE_DB_ID = 'ai-studio-pocketoptionaitr-18f90f60-d35c-4bc1-94db-770af3ef9d27';
+  const FIRESTORE_API_KEY = 'AIzaSyCvQnSi9FiOu_TwFweaqiI222P4TtqYbvQ';
   const FIRESTORE_USERS_URL = 'https://firestore.googleapis.com/v1/projects/' + FIRESTORE_PROJECT_ID + '/databases/' + FIRESTORE_DB_ID + '/documents/users';
+  const FIRESTORE_USERS_LIST_URL = FIRESTORE_USERS_URL + '?key=' + FIRESTORE_API_KEY + '&pageSize=300';
   const API_ORIGIN = (typeof window !== 'undefined' && window.location && window.location.protocol === 'chrome-extension:')
     ? 'https://ais-pre-npxacr4rnu6apj6rwaoeel-221043921390.europe-west2.run.app'
     : '';
   const SERVER_USERS_URL = API_ORIGIN + '/api/auth/users';
   const SERVER_SYNC_URL = API_ORIGIN + '/api/auth/sync';
   const SERVER_STATUS_URL = API_ORIGIN + '/api/auth/status';
+  const SERVER_LICENSES_URL = API_ORIGIN + '/api/licenses';
+  const SERVER_LICENSES_MY_URL = API_ORIGIN + '/api/licenses/my';
+  const SERVER_LICENSES_SYNC_ACTIVE_URL = API_ORIGIN + '/api/licenses/sync-active';
+  const SERVER_LICENSES_STATUS_URL = API_ORIGIN + '/api/licenses/status';
+  const FIRESTORE_LICENSES_URL = 'https://firestore.googleapis.com/v1/projects/' + FIRESTORE_PROJECT_ID + '/databases/' + FIRESTORE_DB_ID + '/documents/licenses';
+  const FIRESTORE_LICENSES_LIST_URL = FIRESTORE_LICENSES_URL + '?key=' + FIRESTORE_API_KEY + '&pageSize=300';
+
+  let cachedLicensesList = [];
+  let popupMaxTradesLimit = 10;
+  let popupSessionTradesCount = 0;
+
+  function renderPopupMaxTradesUI() {
+    const reached = popupMaxTradesLimit > 0 && popupSessionTradesCount >= popupMaxTradesLimit;
+    if (popupMaxTradesCountText) {
+      popupMaxTradesCountText.textContent = popupSessionTradesCount + ' /';
+    }
+    if (popupMaxTradesInput && document.activeElement !== popupMaxTradesInput) {
+      popupMaxTradesInput.value = String(popupMaxTradesLimit);
+    }
+    if (popupMaxTradesInfBadge) {
+      if (popupMaxTradesLimit === 0) popupMaxTradesInfBadge.classList.remove('hidden');
+      else popupMaxTradesInfBadge.classList.add('hidden');
+    }
+    if (popupMaxTradesWrap) {
+      popupMaxTradesWrap.className = 'flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-950 font-black border ' +
+        (reached ? 'border-rose-500/60 text-rose-400' : 'border-amber-500/30 text-amber-300');
+    }
+  }
+
+  function applyPopupMaxTradesLimit(nextVal) {
+    popupMaxTradesLimit = Math.max(0, Math.round(nextVal));
+    renderPopupMaxTradesUI();
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ poMaxTradesLimit: popupMaxTradesLimit });
+    }
+    broadcastMaxTradesToActiveTab(popupMaxTradesLimit, popupSessionTradesCount);
+  }
+
+  function broadcastMaxTradesToActiveTab(limitVal, countVal) {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.tabs) {
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          const _e = chrome.runtime && chrome.runtime.lastError;
+          if (tabs && tabs[0] && tabs[0].id && isInjectableTabUrl(tabs[0].url)) {
+            safeSendTabMessage(tabs[0].id, {
+              type: 'PO_UPDATE_MAX_TRADES',
+              maxTradesLimit: limitVal,
+              sessionTradesCount: countVal
+            });
+          }
+        });
+      }
+    } catch (e) {}
+  }
+
+  if (popupMaxTradesDecBtn) {
+    popupMaxTradesDecBtn.addEventListener('click', () => {
+      applyPopupMaxTradesLimit(popupMaxTradesLimit - 1);
+    });
+  }
+
+  if (popupMaxTradesIncBtn) {
+    popupMaxTradesIncBtn.addEventListener('click', () => {
+      applyPopupMaxTradesLimit(popupMaxTradesLimit + 1);
+    });
+  }
+
+  if (popupMaxTradesInput) {
+    popupMaxTradesInput.addEventListener('input', () => {
+      const raw = popupMaxTradesInput.value.trim();
+      if (raw === '') return;
+      const parsed = parseInt(raw, 10);
+      if (!isNaN(parsed) && parsed >= 0) {
+        applyPopupMaxTradesLimit(parsed);
+      }
+    });
+    const commitPopupMaxInput = () => {
+      const parsed = parseInt(popupMaxTradesInput.value.trim(), 10);
+      const safe = !isNaN(parsed) && parsed >= 0 ? parsed : 0;
+      popupMaxTradesInput.value = String(safe);
+      applyPopupMaxTradesLimit(safe);
+    };
+    popupMaxTradesInput.addEventListener('change', commitPopupMaxInput);
+    popupMaxTradesInput.addEventListener('blur', commitPopupMaxInput);
+  }
+
+  if (popupMaxTradesResetBtn) {
+    popupMaxTradesResetBtn.addEventListener('click', () => {
+      popupSessionTradesCount = 0;
+      renderPopupMaxTradesUI();
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ poSessionTradesCount: 0 });
+      }
+      broadcastMaxTradesToActiveTab(popupMaxTradesLimit, 0);
+    });
+  }
 
   function updateBalanceDisplay(balance, accountType) {
     const numericBalance = typeof balance === 'number' && !isNaN(balance)
@@ -434,17 +556,38 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         updateBalanceDisplay(changes.liveBalance.newValue, nextType);
       }
+      if (changes.poMaxTradesLimit && typeof changes.poMaxTradesLimit.newValue === 'number') {
+        popupMaxTradesLimit = Math.max(0, Math.round(changes.poMaxTradesLimit.newValue));
+        renderPopupMaxTradesUI();
+      }
+      if (changes.poSessionTradesCount && typeof changes.poSessionTradesCount.newValue === 'number') {
+        popupSessionTradesCount = Math.max(0, changes.poSessionTradesCount.newValue);
+        renderPopupMaxTradesUI();
+      }
+      if (changes.botStatus && changes.botStatus.newValue) {
+        updateBotStatusUI(changes.botStatus.newValue);
+      }
     });
   }
 
   // 1. FAST INITIAL CACHE RESTORE (Immediate Auto-Login with trade.vip@gmail.com)
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.get(['activeUser', 'iqbot_users_v1', 'botStatus', 'botSettings', 'liveBalance', 'liveAccountType', 'overlayTradeStats'], (res) => {
+    chrome.storage.local.get(['activeUser', 'iqbot_users_v1', 'botStatus', 'botSettings', 'liveBalance', 'liveAccountType', 'overlayTradeStats', 'poMaxTradesLimit', 'poSessionTradesCount', 'iqbot_licenses_v1'], (res) => {
       if (res?.botStatus) botRunningState = res.botStatus;
       if (res?.botSettings) restoreSettingsUI(res.botSettings);
       if (res?.iqbot_users_v1 && Array.isArray(res.iqbot_users_v1) && res.iqbot_users_v1.length > 0) {
         cachedUserList = res.iqbot_users_v1;
       }
+      if (res?.iqbot_licenses_v1 && Array.isArray(res.iqbot_licenses_v1)) {
+        cachedLicensesList = res.iqbot_licenses_v1;
+      }
+      if (typeof res?.poMaxTradesLimit === 'number' && res.poMaxTradesLimit >= 0) {
+        popupMaxTradesLimit = Math.round(res.poMaxTradesLimit);
+      }
+      if (typeof res?.poSessionTradesCount === 'number' && res.poSessionTradesCount >= 0) {
+        popupSessionTradesCount = res.poSessionTradesCount;
+      }
+      renderPopupMaxTradesUI();
       if (res?.overlayTradeStats) {
         currentTradeStats = res.overlayTradeStats;
       }
@@ -463,6 +606,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   } else {
     currentActiveUser = DEFAULT_ACTIVE_USER;
+    renderPopupMaxTradesUI();
     renderLoggedInUI(currentActiveUser);
     updateStatsUI(currentTradeStats);
   }
@@ -502,7 +646,8 @@ document.addEventListener('DOMContentLoaded', async () => {
               approved: isApproved,
               active: isActive,
               plan: u.plan || 'LIFETIME',
-              balance: typeof u.balance === 'number' ? u.balance : 2500
+              balance: typeof u.balance === 'number' ? u.balance : 2500,
+              licenseKey: u.licenseKey || ''
             };
           }).filter((u) => !!u.email);
         }
@@ -511,7 +656,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 2. Direct Firestore REST fallback
     try {
-      const resp = await fetch(FIRESTORE_USERS_URL, { cache: 'no-cache' });
+      const resp = await fetch(FIRESTORE_USERS_LIST_URL, { cache: 'no-cache' });
       if (resp.ok) {
         const data = await resp.json();
         const docs = data?.documents || [];
@@ -529,6 +674,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const plan = f.plan?.stringValue || 'LIFETIME';
             const balance = f.balance?.doubleValue || f.balance?.integerValue || 2500;
             const uid = f.uid?.stringValue || doc.name?.split('/').pop() || getCanonicalUID(email);
+            const licenseKey = (f.licenseKey?.stringValue || '').trim().toUpperCase();
 
             return {
               id: uid,
@@ -541,7 +687,8 @@ document.addEventListener('DOMContentLoaded', async () => {
               approved: isApproved,
               active: isActive,
               plan,
-              balance
+              balance,
+              licenseKey
             };
           }).filter((u) => !!u.email);
         }
@@ -583,24 +730,25 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       // 2. Direct Firestore REST fallback
       const saveUrl = FIRESTORE_USERS_URL + '/' + uid;
-      const payload = {
-        fields: {
-          id: { stringValue: uid },
-          uid: { stringValue: uid },
-          email: { stringValue: cleanEmail },
-          role: { stringValue: isAdmin ? 'ADMIN' : 'USER' },
-          status: { stringValue: status },
-          approved: { booleanValue: isApproved },
-          active: { booleanValue: isActive },
-          password: { stringValue: userObj.password || '123456' },
-          plan: { stringValue: userObj.plan || 'LIFETIME' },
-          balance: { doubleValue: typeof userObj.balance === 'number' ? userObj.balance : 1000 }
-        }
+      const fields = {
+        id: { stringValue: uid },
+        uid: { stringValue: uid },
+        email: { stringValue: cleanEmail },
+        role: { stringValue: isAdmin ? 'ADMIN' : 'USER' },
+        status: { stringValue: status },
+        approved: { booleanValue: isApproved },
+        active: { booleanValue: isActive },
+        password: { stringValue: userObj.password || '123456' },
+        plan: { stringValue: userObj.plan || 'LIFETIME' },
+        balance: { doubleValue: typeof userObj.balance === 'number' ? userObj.balance : 1000 }
       };
+      if (userObj.licenseKey) {
+        fields.licenseKey = { stringValue: String(userObj.licenseKey).trim().toUpperCase() };
+      }
       await fetch(saveUrl, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({ fields })
       });
     } catch (e) {
       console.warn('Failed saving cloud user:', e);
@@ -647,20 +795,64 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  async function fetchFirestoreUserDoc(email) {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) return null;
+    try {
+      const uid = getCanonicalUID(cleanEmail);
+      const resp = await fetch(FIRESTORE_USERS_URL + '/' + encodeURIComponent(uid) + '?key=' + FIRESTORE_API_KEY, {
+        cache: 'no-cache'
+      });
+      if (!resp.ok) return null;
+      const doc = await resp.json();
+      const f = doc?.fields || {};
+      const role = (f.role?.stringValue || '').toUpperCase();
+      const isAdmin = role === 'ADMIN' || cleanEmail === 'somfxstore@gmail.com' || cleanEmail === 'hamze.zakarie@gmail.com';
+      const rawStatus = (f.status?.stringValue || '').toUpperCase();
+      const isApproved = isAdmin || f.approved?.booleanValue === true || rawStatus === 'ACTIVE' || rawStatus === 'APPROVED' || cleanEmail === 'trade.vip@gmail.com';
+      const isActive = isAdmin || f.active?.booleanValue === true || rawStatus === 'ACTIVE' || rawStatus === 'APPROVED' || cleanEmail === 'trade.vip@gmail.com';
+      const status = isApproved || isActive ? 'ACTIVE' : (rawStatus || 'PENDING');
+      const licenseKey = (f.licenseKey?.stringValue || '').trim().toUpperCase();
+      return {
+        id: f.id?.stringValue || uid,
+        uid: f.uid?.stringValue || uid,
+        email: (f.email?.stringValue || cleanEmail).trim().toLowerCase(),
+        password: f.password?.stringValue || '123456',
+        role: isAdmin ? 'ADMIN' : 'USER',
+        status,
+        approved: isApproved,
+        active: isActive,
+        plan: f.plan?.stringValue || 'LIFETIME',
+        balance: Number(f.balance?.doubleValue ?? f.balance?.integerValue ?? 2500),
+        licenseKey
+      };
+    } catch (_e) {
+      return null;
+    }
+  }
+
   async function refreshAuthState() {
     try {
       const cloudUsers = await fetchCloudUsers();
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.get(['iqbot_users_v1', 'activeUser', 'liveBalance', 'liveAccountType', 'overlayTradeStats'], (res) => {
+        chrome.storage.local.get(['iqbot_users_v1', 'activeUser', 'liveBalance', 'liveAccountType', 'overlayTradeStats'], async (res) => {
           const map = new Map();
           DEFAULT_SEEDED_USERS.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
           (res?.iqbot_users_v1 || []).forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
           cloudUsers.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
+
+          let user = res?.activeUser || DEFAULT_ACTIVE_USER;
+          if (user && user.email) {
+            const directDoc = await fetchFirestoreUserDoc(user.email);
+            if (directDoc) {
+              map.set(directDoc.email, directDoc);
+            }
+          }
+
           const merged = Array.from(map.values());
           cachedUserList = merged;
           chrome.storage.local.set({ iqbot_users_v1: merged });
 
-          let user = res?.activeUser || DEFAULT_ACTIVE_USER;
           if (user && user.email) {
             const fresh = merged.find(u => (u.email || '').toLowerCase() === (user.email || '').toLowerCase());
             if (fresh) {
@@ -697,6 +889,68 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   let postTradeCooldownCandles = 0;
   let currentLiveTrade = null;
+
+  let lastFetchedLicenseEmail = '';
+
+  function updatePersonalLicenseBar(user, licKey) {
+    if (!popupUserLicenseBar || !popupUserLicenseKeyText) return;
+    const keyToShow = (licKey || user?.licenseKey || '').trim().toUpperCase();
+    if (keyToShow) {
+      popupUserLicenseKeyText.textContent = keyToShow;
+      popupUserLicenseBar.classList.remove('hidden');
+    } else {
+      popupUserLicenseBar.classList.add('hidden');
+    }
+  }
+
+  async function fetchMyUserLicense(email) {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!cleanEmail) return '';
+    try {
+      const resp = await fetch(SERVER_LICENSES_MY_URL + '?email=' + encodeURIComponent(cleanEmail), {
+        cache: 'no-cache'
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.success && data.licenseKey) {
+          const cleanKey = String(data.licenseKey).trim().toUpperCase();
+          if (currentActiveUser && (currentActiveUser.email || '').toLowerCase() === cleanEmail) {
+            currentActiveUser.licenseKey = cleanKey;
+            if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+              chrome.storage.local.set({ activeUser: currentActiveUser });
+            }
+          }
+          updatePersonalLicenseBar(currentActiveUser, cleanKey);
+          return cleanKey;
+        }
+      }
+    } catch (_e) {}
+
+    // Direct Firestore single-doc fallback
+    const directUser = await fetchFirestoreUserDoc(cleanEmail);
+    if (directUser && directUser.licenseKey && (directUser.status === 'ACTIVE' || directUser.approved || directUser.role === 'ADMIN')) {
+      const cleanKey = directUser.licenseKey;
+      if (currentActiveUser && (currentActiveUser.email || '').toLowerCase() === cleanEmail) {
+        currentActiveUser.licenseKey = cleanKey;
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ activeUser: currentActiveUser });
+        }
+      }
+      updatePersonalLicenseBar(currentActiveUser, cleanKey);
+      return cleanKey;
+    }
+    return '';
+  }
+
+  if (popupCopyUserLicenseBtn) {
+    popupCopyUserLicenseBtn.addEventListener('click', () => {
+      const txt = (popupUserLicenseKeyText?.textContent || '').trim();
+      if (!txt || txt === '--') return;
+      navigator.clipboard.writeText(txt).catch(() => {});
+      popupCopyUserLicenseBtn.textContent = '✓ Copied';
+      setTimeout(() => { popupCopyUserLicenseBtn.textContent = 'Copy'; }, 1800);
+    });
+  }
 
   function renderLoggedInUI(user) {
     if (!user) user = DEFAULT_ACTIVE_USER;
@@ -737,10 +991,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (popupAccountStatusDot) {
         popupAccountStatusDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
       }
+      const matchedLic = cachedLicensesList.find((l) => (l.ownerEmail || '').toLowerCase() === userEmailLower);
+      const localKey = user.licenseKey || matchedLic?.licenseKey || '';
+      updatePersonalLicenseBar(user, localKey);
+      if (!localKey && userEmailLower && lastFetchedLicenseEmail !== userEmailLower) {
+        lastFetchedLicenseEmail = userEmailLower;
+        fetchMyUserLicense(userEmailLower);
+      }
       updateBotStatusUI(botRunningState);
       renderHistoryLogs();
     } else {
       // 🔒 LOCKED PENDING USER
+      updatePersonalLicenseBar(null, '');
       if (signalLockedOverlay) signalLockedOverlay.classList.remove('hidden');
       if (unlockedSignalsContainer) unlockedSignalsContainer.classList.add('hidden');
       if (lockedUserEmailText) lockedUserEmailText.textContent = user.email;
@@ -798,7 +1060,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     });
 
-    if (tabId === 'adminTab') renderAdminConsoleUI();
+    if (tabId === 'adminTab') {
+      renderAdminConsoleUI();
+      renderAdminLicensesUI(true);
+    }
     if (tabId === 'historyTab') renderHistoryLogs();
   }
 
@@ -819,13 +1084,19 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       try {
-        const cloudUsers = await fetchCloudUsers();
+        const [cloudUsers, directUser] = await Promise.all([
+          fetchCloudUsers(),
+          fetchFirestoreUserDoc(email)
+        ]);
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
           chrome.storage.local.get(['iqbot_users_v1'], (res) => {
             const map = new Map();
             DEFAULT_SEEDED_USERS.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
             (res?.iqbot_users_v1 || []).forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
             cloudUsers.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
+            if (directUser && directUser.email) {
+              map.set(directUser.email, directUser);
+            }
 
             let users = Array.from(map.values());
             let user = users.find((u) => (u.email || '').toLowerCase() === email);
@@ -854,12 +1125,13 @@ document.addEventListener('DOMContentLoaded', async () => {
               user.active = true;
               user.uid = uid;
             } else {
-              const cloudMatch = cloudUsers.find(c => (c.email || '').toLowerCase() === email || c.uid === uid);
+              const cloudMatch = directUser || cloudUsers.find(c => (c.email || '').toLowerCase() === email || c.uid === uid);
               if (cloudMatch) {
                 user.status = cloudMatch.status;
                 user.approved = cloudMatch.approved;
                 user.active = cloudMatch.active;
                 user.uid = cloudMatch.uid || uid;
+                if (cloudMatch.licenseKey) user.licenseKey = cloudMatch.licenseKey;
               }
             }
 
@@ -886,13 +1158,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (btn) btn.textContent = 'Checking DB...';
 
     try {
-      const cloudUsers = await fetchCloudUsers();
+      const [cloudUsers, directUser] = await Promise.all([
+        fetchCloudUsers(),
+        fetchFirestoreUserDoc(currentActiveUser.email)
+      ]);
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.get(['iqbot_users_v1'], (res) => {
           const map = new Map();
           DEFAULT_SEEDED_USERS.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
           (res?.iqbot_users_v1 || []).forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
           cloudUsers.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
+          if (directUser && directUser.email) {
+            map.set(directUser.email, directUser);
+          }
           const users = Array.from(map.values());
           cachedUserList = users;
 
@@ -969,12 +1247,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (actBtn) {
         actBtn.addEventListener('click', async () => {
           user.status = 'ACTIVE';
+          user.approved = true;
+          user.active = true;
           await updateFirestoreUserStatus(user.email, 'ACTIVE');
+          await ensureLicenseForPopupUser(user);
           if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-            chrome.storage.local.set({ iqbot_users_v1: cachedUserList });
+            chrome.storage.local.set({ iqbot_users_v1: cachedUserList, iqbot_licenses_v1: cachedLicensesList });
           }
-          showAdminAlert(`✓ Activated ${user.email} for Bot Login!`);
+          showAdminAlert(`✓ Activated ${user.email} & Issued License!`);
           renderAdminConsoleUI(adminUserSearchInput?.value || '');
+          renderAdminLicensesUI(false);
         });
       }
 
@@ -1008,14 +1290,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       adminActivateAllBtn.textContent = 'Activating all...';
       for (const u of cachedUserList) {
         u.status = 'ACTIVE';
+        u.approved = true;
+        u.active = true;
         await updateFirestoreUserStatus(u.email, 'ACTIVE');
       }
+      await syncAllActiveLicensesFromPopup(true);
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.set({ iqbot_users_v1: cachedUserList });
+        chrome.storage.local.set({ iqbot_users_v1: cachedUserList, iqbot_licenses_v1: cachedLicensesList });
       }
       adminActivateAllBtn.textContent = '🚀 Activate All Accounts';
-      showAdminAlert('✓ All accounts activated for Bot Login!');
+      showAdminAlert('✓ All accounts activated & licensed!');
       renderAdminConsoleUI(adminUserSearchInput?.value || '');
+      renderAdminLicensesUI(false);
     });
   }
 
@@ -1081,6 +1367,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       // 1. Save to Cloud Firestore & Server API
       await saveCloudUser(newUserObj);
+      if (isApproved) {
+        await ensureLicenseForPopupUser(newUserObj);
+      }
 
       // 2. Update local cached users
       const map = new Map();
@@ -1089,7 +1378,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       cachedUserList = Array.from(map.values());
 
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.set({ iqbot_users_v1: cachedUserList });
+        chrome.storage.local.set({ iqbot_users_v1: cachedUserList, iqbot_licenses_v1: cachedLicensesList });
       }
 
       // 3. Reset form and alert success
@@ -1104,6 +1393,342 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       showAdminAlert(`✓ Account created & synced to Firebase: ${email}`);
       renderAdminConsoleUI(adminUserSearchInput?.value || '');
+      if (isApproved) renderAdminLicensesUI(false);
+    });
+  }
+
+  // 4B. ADMIN LICENSE KEY GENERATOR & SYNC
+  function generatePopupLicenseKey() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const seg = () => {
+      let s = '';
+      for (let i = 0; i < 4; i++) s += chars.charAt(Math.floor(Math.random() * chars.length));
+      return s;
+    };
+    return 'PO-' + seg() + '-' + seg() + '-' + seg();
+  }
+
+  if (adminLicenseKeyInput && !adminLicenseKeyInput.value) {
+    adminLicenseKeyInput.value = generatePopupLicenseKey();
+  }
+  if (adminGenRandomLicenseBtn && adminLicenseKeyInput) {
+    adminGenRandomLicenseBtn.addEventListener('click', () => {
+      adminLicenseKeyInput.value = generatePopupLicenseKey();
+    });
+  }
+
+  async function fetchCloudLicenses() {
+    const adminEmail = (currentActiveUser?.email || '').trim().toLowerCase();
+    try {
+      if (adminEmail) {
+        const resp = await fetch(SERVER_LICENSES_URL, {
+          headers: { 'X-Admin-Email': adminEmail },
+          cache: 'no-cache',
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.success && Array.isArray(data.licenses)) {
+            cachedLicensesList = data.licenses;
+            if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+              chrome.storage.local.set({ iqbot_licenses_v1: cachedLicensesList });
+            }
+            return cachedLicensesList;
+          }
+        }
+      }
+    } catch (_e) {}
+
+    try {
+      const fResp = await fetch(FIRESTORE_LICENSES_LIST_URL, { cache: 'no-cache' });
+      if (fResp.ok) {
+        const fData = await fResp.json();
+        const docs = fData?.documents || [];
+        if (docs.length > 0) {
+          cachedLicensesList = docs.map((d) => {
+            const f = d.fields || {};
+            const key = (f.licenseKey?.stringValue || '').trim().toUpperCase();
+            return {
+              id: f.id?.stringValue || d.name?.split('/').pop() || ('lic_' + key.replace(/[^A-Z0-9]/g, '_')),
+              licenseKey: key,
+              status: (f.status?.stringValue || 'ACTIVE').toUpperCase(),
+              ownerEmail: f.ownerEmail?.stringValue || '',
+              maxActivations: Number(f.maxActivations?.integerValue || f.maxActivations?.doubleValue || 0),
+              activationCount: Number(f.activationCount?.integerValue || f.activationCount?.doubleValue || 0),
+              notes: f.notes?.stringValue || '',
+              createdAt: f.createdAt?.stringValue || new Date().toISOString(),
+            };
+          }).filter((l) => !!l.licenseKey);
+          return cachedLicensesList;
+        }
+      }
+    } catch (_e) {}
+    return cachedLicensesList;
+  }
+
+  async function ensureLicenseForPopupUser(user) {
+    if (!user || !user.email) return null;
+    const cleanEmail = user.email.trim().toLowerCase();
+    const existing = cachedLicensesList.find((l) => (l.ownerEmail || '').toLowerCase() === cleanEmail);
+    if (existing) {
+      user.licenseKey = existing.licenseKey;
+      return existing;
+    }
+    const fetched = await fetchMyUserLicense(cleanEmail);
+    if (fetched) {
+      user.licenseKey = fetched;
+      await fetchCloudLicenses();
+      return cachedLicensesList.find((l) => l.licenseKey === fetched) || { licenseKey: fetched, ownerEmail: cleanEmail, status: 'ACTIVE' };
+    }
+    const rawKey = (user.licenseKey || '').trim().toUpperCase() || generatePopupLicenseKey();
+    const docId = 'lic_' + rawKey.replace(/[^A-Z0-9]/g, '_');
+    const newLic = {
+      id: docId,
+      licenseKey: rawKey,
+      status: 'ACTIVE',
+      ownerEmail: cleanEmail,
+      plan: user.plan || 'LIFETIME',
+      maxActivations: 0,
+      activationCount: 0,
+      notes: 'Auto-issued for active trader: ' + cleanEmail,
+      createdAt: new Date().toISOString(),
+    };
+    user.licenseKey = rawKey;
+    const adminEmail = (currentActiveUser?.email || '').trim().toLowerCase();
+    try {
+      await fetch(SERVER_LICENSES_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Email': adminEmail },
+        body: JSON.stringify(newLic),
+      });
+    } catch (_e) {}
+    try {
+      await fetch(FIRESTORE_LICENSES_URL + '/' + encodeURIComponent(docId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            id: { stringValue: docId },
+            licenseKey: { stringValue: rawKey },
+            status: { stringValue: 'ACTIVE' },
+            ownerEmail: { stringValue: cleanEmail },
+            maxActivations: { integerValue: '0' },
+            activationCount: { integerValue: '0' },
+            notes: { stringValue: newLic.notes },
+            createdAt: { stringValue: newLic.createdAt },
+          },
+        }),
+      });
+    } catch (_e) {}
+    await saveCloudUser(user);
+    cachedLicensesList = [newLic, ...cachedLicensesList.filter((l) => l.licenseKey !== rawKey)];
+    return newLic;
+  }
+
+  async function syncAllActiveLicensesFromPopup(silent = false) {
+    const adminEmail = (currentActiveUser?.email || '').trim().toLowerCase();
+    let issuedCount = 0;
+    try {
+      if (adminEmail) {
+        const resp = await fetch(SERVER_LICENSES_SYNC_ACTIVE_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Admin-Email': adminEmail },
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.success && Array.isArray(data.licenses)) {
+            cachedLicensesList = data.licenses;
+            issuedCount = Number(data.issuedCount) || 0;
+            if (Array.isArray(data.users)) {
+              const map = new Map();
+              cachedUserList.forEach((u) => u && u.email && map.set(u.email.toLowerCase(), u));
+              data.users.forEach((su) => {
+                if (su && su.email) {
+                  const prev = map.get(su.email.toLowerCase()) || {};
+                  map.set(su.email.toLowerCase(), { ...prev, ...su });
+                }
+              });
+              cachedUserList = Array.from(map.values());
+            }
+            if (!silent) showAdminAlert(`✓ Issued ${issuedCount} new key(s) for active accounts!`);
+            return issuedCount;
+          }
+        }
+      }
+    } catch (_e) {}
+
+    for (const u of cachedUserList) {
+      if (u && (u.status === 'ACTIVE' || u.approved || u.role === 'ADMIN')) {
+        const hadKey = cachedLicensesList.some((l) => (l.ownerEmail || '').toLowerCase() === (u.email || '').toLowerCase());
+        if (!hadKey) {
+          await ensureLicenseForPopupUser(u);
+          issuedCount += 1;
+        }
+      }
+    }
+    if (!silent) showAdminAlert(`✓ Synced active licenses (${issuedCount} issued)`);
+    return issuedCount;
+  }
+
+  if (adminSyncActiveLicensesBtn) {
+    adminSyncActiveLicensesBtn.addEventListener('click', async () => {
+      adminSyncActiveLicensesBtn.disabled = true;
+      adminSyncActiveLicensesBtn.textContent = '⏳ Issuing Keys...';
+      await syncAllActiveLicensesFromPopup(false);
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ iqbot_licenses_v1: cachedLicensesList, iqbot_users_v1: cachedUserList });
+      }
+      adminSyncActiveLicensesBtn.disabled = false;
+      adminSyncActiveLicensesBtn.textContent = '⚡ Issue Keys for All Active Users';
+      renderAdminLicensesUI(false);
+      renderAdminConsoleUI(adminUserSearchInput?.value || '');
+    });
+  }
+
+  async function renderAdminLicensesUI(forceFetch = false) {
+    if (!adminLicenseListScroll) return;
+    if (forceFetch || cachedLicensesList.length === 0) {
+      await fetchCloudLicenses();
+    }
+    adminLicenseListScroll.innerHTML = '';
+    if (!cachedLicensesList || cachedLicensesList.length === 0) {
+      adminLicenseListScroll.innerHTML = '<div class="text-[8.5px] text-slate-500 text-center py-2">No license keys yet. Generate one above.</div>';
+      return;
+    }
+    cachedLicensesList.forEach((lic) => {
+      const isAct = String(lic.status || 'ACTIVE').toUpperCase() === 'ACTIVE';
+      const row = document.createElement('div');
+      row.className = 'bg-slate-950 border border-slate-800 rounded-lg p-1.5 flex items-center justify-between gap-1.5 text-[9px]';
+      row.innerHTML = `
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-1">
+            <span class="font-mono font-black text-amber-300 truncate">${lic.licenseKey}</span>
+            <button type="button" class="lic-copy-btn text-slate-400 hover:text-white cursor-pointer" title="Copy Key">📋</button>
+          </div>
+          <div class="text-[8px] font-mono truncate ${isAct ? 'text-emerald-400' : 'text-rose-400'}">
+            ${lic.ownerEmail || 'Unassigned'} • ${lic.status} • ${lic.activationCount || 0}/${lic.maxActivations > 0 ? lic.maxActivations : '∞'}
+          </div>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" class="lic-toggle-btn px-1.5 py-0.5 rounded font-bold text-[8px] cursor-pointer ${isAct ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'}">
+            ${isAct ? 'Revoke' : 'Enable'}
+          </button>
+          <button type="button" class="lic-del-btn px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-400 font-bold text-[8px] cursor-pointer">✕</button>
+        </div>
+      `;
+      const copyBtn = row.querySelector('.lic-copy-btn');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', () => {
+          navigator.clipboard.writeText(lic.licenseKey).catch(() => {});
+          showAdminAlert('Copied ' + lic.licenseKey);
+        });
+      }
+      const toggleBtn = row.querySelector('.lic-toggle-btn');
+      if (toggleBtn) {
+        toggleBtn.addEventListener('click', async () => {
+          const nextStatus = isAct ? 'REVOKED' : 'ACTIVE';
+          lic.status = nextStatus;
+          const adminEmail = (currentActiveUser?.email || '').trim().toLowerCase();
+          try {
+            await fetch(SERVER_LICENSES_STATUS_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-Admin-Email': adminEmail },
+              body: JSON.stringify({ id: lic.id, licenseKey: lic.licenseKey, status: nextStatus }),
+            });
+          } catch (_e) {}
+          try {
+            await fetch(FIRESTORE_LICENSES_URL + '/' + encodeURIComponent(lic.id), {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ fields: { status: { stringValue: nextStatus } } }),
+            });
+          } catch (_e) {}
+          renderAdminLicensesUI(false);
+        });
+      }
+      const delBtn = row.querySelector('.lic-del-btn');
+      if (delBtn) {
+        delBtn.addEventListener('click', async () => {
+          cachedLicensesList = cachedLicensesList.filter((x) => x.licenseKey !== lic.licenseKey);
+          const adminEmail = (currentActiveUser?.email || '').trim().toLowerCase();
+          try {
+            await fetch(SERVER_LICENSES_URL + '/' + encodeURIComponent(lic.id), {
+              method: 'DELETE',
+              headers: { 'X-Admin-Email': adminEmail },
+            });
+          } catch (_e) {}
+          try {
+            await fetch(FIRESTORE_LICENSES_URL + '/' + encodeURIComponent(lic.id), { method: 'DELETE' });
+          } catch (_e) {}
+          renderAdminLicensesUI(false);
+        });
+      }
+      adminLicenseListScroll.appendChild(row);
+    });
+  }
+
+  if (adminGenerateLicenseForm) {
+    adminGenerateLicenseForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const rawKey = (adminLicenseKeyInput?.value || generatePopupLicenseKey()).trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+      if (!rawKey || rawKey.length < 6) {
+        showAdminAlert('License key must be at least 6 characters.');
+        return;
+      }
+      const maxAct = Math.max(0, parseInt(adminLicenseMaxAct?.value || '0', 10) || 0);
+      const notes = (adminLicenseNotes?.value || '').trim();
+      const docId = 'lic_' + rawKey.replace(/[^A-Z0-9]/g, '_');
+      const newLic = {
+        id: docId,
+        licenseKey: rawKey,
+        status: 'ACTIVE',
+        ownerEmail: '',
+        plan: 'LIFETIME',
+        maxActivations: maxAct,
+        activationCount: 0,
+        notes: notes,
+        createdAt: new Date().toISOString(),
+      };
+      if (adminCreateLicenseSubmitBtn) {
+        adminCreateLicenseSubmitBtn.textContent = 'Generating...';
+        adminCreateLicenseSubmitBtn.disabled = true;
+      }
+      const adminEmail = (currentActiveUser?.email || '').trim().toLowerCase();
+      try {
+        await fetch(SERVER_LICENSES_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Admin-Email': adminEmail },
+          body: JSON.stringify(newLic),
+        });
+      } catch (_e) {}
+      try {
+        await fetch(FIRESTORE_LICENSES_URL + '/' + encodeURIComponent(docId), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fields: {
+              id: { stringValue: docId },
+              licenseKey: { stringValue: rawKey },
+              status: { stringValue: 'ACTIVE' },
+              maxActivations: { integerValue: String(maxAct) },
+              activationCount: { integerValue: '0' },
+              notes: { stringValue: notes },
+              createdAt: { stringValue: newLic.createdAt },
+            },
+          }),
+        });
+      } catch (_e) {}
+      cachedLicensesList = [newLic, ...cachedLicensesList.filter((l) => l.licenseKey !== rawKey)];
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ iqbot_licenses_v1: cachedLicensesList });
+      }
+      if (adminLicenseKeyInput) adminLicenseKeyInput.value = generatePopupLicenseKey();
+      if (adminLicenseNotes) adminLicenseNotes.value = '';
+      if (adminCreateLicenseSubmitBtn) {
+        adminCreateLicenseSubmitBtn.textContent = '🔑 Generate & Sync License Key';
+        adminCreateLicenseSubmitBtn.disabled = false;
+      }
+      showAdminAlert('✓ Generated & Synced: ' + rawKey);
+      renderAdminLicensesUI(false);
     });
   }
 

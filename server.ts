@@ -11,6 +11,20 @@ const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 app.use(express.json());
 
+app.use("/api", (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && (origin.startsWith("chrome-extension://") || origin.startsWith("https://") || origin.startsWith("http://localhost"))) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Email, Authorization");
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
+  next();
+});
+
 // Initialize Gemini AI Client lazily/safely
 let aiClient: GoogleGenAI | null = null;
 function getGenAI(): GoogleGenAI | null {
@@ -40,11 +54,13 @@ const FIRESTORE_PROJECT_ID = "gen-lang-client-0881860234";
 const FIRESTORE_DB_ID = "ai-studio-pocketoptionaitr-18f90f60-d35c-4bc1-94db-770af3ef9d27";
 const FIRESTORE_API_KEY = "AIzaSyCvQnSi9FiOu_TwFweaqiI222P4TtqYbvQ";
 const FIRESTORE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents`;
-const FIRESTORE_USERS_URL = `${FIRESTORE_BASE_URL}/users?key=${FIRESTORE_API_KEY}`;
+const FIRESTORE_USERS_URL = `${FIRESTORE_BASE_URL}/users?key=${FIRESTORE_API_KEY}&pageSize=300`;
 const FIRESTORE_USERS_DOC_BASE = `${FIRESTORE_BASE_URL}/users`;
-const FIRESTORE_PAYMENTS_URL = `${FIRESTORE_BASE_URL}/payments?key=${FIRESTORE_API_KEY}`;
-const FIRESTORE_PROMOS_URL = `${FIRESTORE_BASE_URL}/promo_codes?key=${FIRESTORE_API_KEY}`;
+const FIRESTORE_PAYMENTS_URL = `${FIRESTORE_BASE_URL}/payments?key=${FIRESTORE_API_KEY}&pageSize=300`;
+const FIRESTORE_PROMOS_URL = `${FIRESTORE_BASE_URL}/promo_codes?key=${FIRESTORE_API_KEY}&pageSize=300`;
 const FIRESTORE_PROMOS_DOC_BASE = `${FIRESTORE_BASE_URL}/promo_codes`;
+const FIRESTORE_LICENSES_URL = `${FIRESTORE_BASE_URL}/licenses?key=${FIRESTORE_API_KEY}&pageSize=300`;
+const FIRESTORE_LICENSES_DOC_BASE = `${FIRESTORE_BASE_URL}/licenses`;
 
 function isServerAdminEmail(email?: string): boolean {
   if (!email) return false;
@@ -169,6 +185,7 @@ async function saveUserToFirestore(userObj: any) {
       balance: typeof userObj.balance === "number" ? userObj.balance : 1000,
       demoBalance: 10000,
       notes: userObj.notes || "",
+      licenseKey: userObj.licenseKey ? normalizeLicenseKeyStr(userObj.licenseKey) : "",
     });
 
     await fetch(url, {
@@ -181,60 +198,76 @@ async function saveUserToFirestore(userObj: any) {
   }
 }
 
-// 1. GET ALL USERS (Cloud Sync)
+async function fetchAllFirestoreCollectionDocs(collectionUrl: string): Promise<any[]> {
+  const allDocs: any[] = [];
+  let pageToken = "";
+  for (let page = 0; page < 10; page++) {
+    const url = pageToken
+      ? `${collectionUrl}&pageToken=${encodeURIComponent(pageToken)}`
+      : collectionUrl;
+    const resp = await fetch(url, { cache: "no-cache" });
+    if (!resp.ok) break;
+    const data = (await resp.json()) as any;
+    if (Array.isArray(data.documents) && data.documents.length > 0) {
+      allDocs.push(...data.documents);
+    }
+    if (data.nextPageToken) {
+      pageToken = String(data.nextPageToken);
+    } else {
+      break;
+    }
+  }
+  return allDocs;
+}
+
+// 1. GET ALL USERS (Cloud Sync + Auto-Issue Licenses for All Active Users)
 app.get("/api/auth/users", async (_req, res) => {
   try {
-    const response = await fetch(FIRESTORE_USERS_URL, { cache: "no-cache" });
-    if (response.ok) {
-      const data = (await response.json()) as any;
-      const documents = data.documents || [];
-      if (documents.length > 0) {
-        const cloudUsers = documents.map((doc: any) => {
-          const u = fromFirestoreDoc(doc);
-          const email = (u.email || "").trim().toLowerCase();
-          const isAdmin = isServerAdminEmail(email) || u.role === "ADMIN";
-          const rawStatus = (u.status || "").toUpperCase();
-          const isApproved = isAdmin || u.approved === true || rawStatus === "ACTIVE" || rawStatus === "APPROVED";
-          const isActive = isAdmin || u.active === true || rawStatus === "ACTIVE" || rawStatus === "APPROVED";
-          const status = isApproved || isActive ? "ACTIVE" : (rawStatus || "PENDING");
-          const uid = u.uid || u.id || doc.name?.split("/").pop() || getCanonicalUID(email);
+    const documents = await fetchAllFirestoreCollectionDocs(FIRESTORE_USERS_URL);
+    if (documents.length > 0) {
+      const cloudUsers = documents.map((doc: any) => {
+        const u = fromFirestoreDoc(doc);
+        const email = (u.email || "").trim().toLowerCase();
+        const isAdmin = isServerAdminEmail(email) || u.role === "ADMIN";
+        const rawStatus = (u.status || "").toUpperCase();
+        const isApproved = isAdmin || u.approved === true || rawStatus === "ACTIVE" || rawStatus === "APPROVED";
+        const isActive = isAdmin || u.active === true || rawStatus === "ACTIVE" || rawStatus === "APPROVED";
+        const status = isApproved || isActive ? "ACTIVE" : (rawStatus || "PENDING");
+        const uid = u.uid || u.id || doc.name?.split("/").pop() || getCanonicalUID(email);
 
-          return {
-            id: uid,
-            uid: uid,
-            email,
-            name: u.name || "",
-            role: isAdmin ? "ADMIN" : "USER",
-            status,
-            approved: isApproved,
-            active: isActive,
-            password: u.password || "123456",
-            plan: u.plan || "LIFETIME",
-            createdAt: u.createdAt || new Date().toISOString(),
-            expiresAt: u.expiresAt || "2099-12-31T23:59:59.000Z",
-            txid: u.txid || "",
-            paymentAmountUSDT: u.paymentAmountUSDT || 50,
-            balance: typeof u.balance === "number" ? u.balance : 1000,
-            demoBalance: 10000,
-            notes: u.notes || "",
-          };
-        }).filter((u: any) => !!u.email);
+        return {
+          id: uid,
+          uid: uid,
+          email,
+          name: u.name || "",
+          role: isAdmin ? "ADMIN" : "USER",
+          status,
+          approved: isApproved,
+          active: isActive,
+          password: u.password || "123456",
+          plan: u.plan || "LIFETIME",
+          createdAt: u.createdAt || new Date().toISOString(),
+          expiresAt: u.expiresAt || "2099-12-31T23:59:59.000Z",
+          txid: u.txid || "",
+          paymentAmountUSDT: u.paymentAmountUSDT || 50,
+          balance: typeof u.balance === "number" ? u.balance : 1000,
+          demoBalance: 10000,
+          notes: u.notes || "",
+          licenseKey: u.licenseKey ? normalizeLicenseKeyStr(u.licenseKey) : "",
+        };
+      }).filter((u: any) => !!u.email);
 
-        // Merge with memory cache
-        const map = new Map();
-        memoryUsersCache.forEach((u) => u && u.email && map.set((u.email || '').toLowerCase(), u));
-        cloudUsers.forEach((u: any) => u && u.email && map.set((u.email || '').toLowerCase(), u));
-        memoryUsersCache = Array.from(map.values());
-
-        return res.json({ success: true, users: memoryUsersCache });
-      }
+      const map = new Map();
+      memoryUsersCache.forEach((u) => u && u.email && map.set((u.email || '').toLowerCase(), u));
+      cloudUsers.forEach((u: any) => u && u.email && map.set((u.email || '').toLowerCase(), u));
+      memoryUsersCache = Array.from(map.values());
     }
+    await loadLicensesFromFirestore();
+    await ensureLicensesForAllActiveUsers(false);
+    return res.json({ success: true, users: memoryUsersCache });
   } catch (err: any) {
-    // Graceful fallback to memory/storage cache
+    return res.json({ success: true, users: memoryUsersCache });
   }
-
-  // Return cached users if Firestore fetch is slow
-  return res.json({ success: true, users: memoryUsersCache });
 });
 
 // 2. REGISTER NEW USER (Cloud Persistent)
@@ -299,6 +332,9 @@ app.post("/api/auth/register", async (req, res) => {
       memoryUsersCache.unshift(userObj);
     }
 
+    // Auto-issue license if user is active (e.g. admin)
+    await ensureLicenseForActiveUser(userObj, true);
+
     // Save to Cloud Firestore
     await saveUserToFirestore(userObj);
 
@@ -322,7 +358,7 @@ app.post("/api/auth/verify", async (req, res) => {
 
     // Auto-allow Super Admin
     if (isAdmin) {
-      const adminUser = {
+      let adminUser: any = memoryUsersCache.find((u) => (u.email || '').toLowerCase() === trimmed) || {
         id: uid,
         uid: uid,
         email: trimmed,
@@ -333,6 +369,7 @@ app.post("/api/auth/verify", async (req, res) => {
         plan: "LIFETIME",
         balance: 10000.0,
       };
+      await ensureLicenseForActiveUser(adminUser, true);
       return res.json({ success: true, user: adminUser, isActive: true, status: "ACTIVE" });
     }
 
@@ -362,6 +399,7 @@ app.post("/api/auth/verify", async (req, res) => {
             password: u.password || "123456",
             plan: u.plan || "LIFETIME",
             balance: typeof u.balance === "number" ? u.balance : 1000,
+            licenseKey: u.licenseKey ? normalizeLicenseKeyStr(u.licenseKey) : "",
           };
           // Update memory cache
           const idx = memoryUsersCache.findIndex((m) => (m.email || '').toLowerCase() === trimmed || m.uid === uid);
@@ -398,6 +436,9 @@ app.post("/api/auth/verify", async (req, res) => {
     }
 
     const isActive = isAdmin || (foundUser.active === true && foundUser.approved === true && (foundUser.status === "ACTIVE" || foundUser.status === "APPROVED"));
+    if (isActive) {
+      await ensureLicenseForActiveUser(foundUser, true);
+    }
 
     return res.json({
       success: true,
@@ -453,6 +494,9 @@ app.post("/api/auth/update-status", async (req, res) => {
     }
 
     if (target) {
+      if (isNowActive || target.status === "ACTIVE") {
+        await ensureLicenseForActiveUser(target, true);
+      }
       // Save directly to Cloud Firestore
       await saveUserToFirestore(target);
       return res.json({ success: true, user: target });
@@ -469,6 +513,7 @@ app.post("/api/auth/sync", async (req, res) => {
   try {
     const { users = [] } = req.body;
     if (Array.isArray(users)) {
+      await loadLicensesFromFirestore();
       for (const u of users) {
         if (!u || !u.email) continue;
         const cleanEmail = (u.email || '').trim().toLowerCase();
@@ -476,11 +521,18 @@ app.post("/api/auth/sync", async (req, res) => {
         if (existing) {
           if (u.status === "ACTIVE" && existing.status !== "ACTIVE") {
             existing.status = "ACTIVE";
+            existing.approved = true;
+            existing.active = true;
+          }
+          if (u.licenseKey && !existing.licenseKey) {
+            existing.licenseKey = normalizeLicenseKeyStr(u.licenseKey);
           }
         } else {
           memoryUsersCache.unshift(u);
         }
-        await saveUserToFirestore(existing || u);
+        const target = existing || u;
+        await ensureLicenseForActiveUser(target, false);
+        await saveUserToFirestore(target);
       }
     }
     return res.json({ success: true, users: memoryUsersCache });
@@ -625,6 +677,496 @@ app.post("/api/promo-codes/validate", async (req, res) => {
     });
   } catch (err: any) {
     return res.status(500).json({ valid: false, error: err.message });
+  }
+});
+
+// 7. LICENSE KEYS ENDPOINTS (One-Time First-Install Overlay Activation)
+function normalizeLicenseKeyStr(raw: unknown): string {
+  return String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, "");
+}
+
+function generateRandomLicenseKeyCode(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const seg = () => {
+    let out = "";
+    for (let i = 0; i < 4; i++) {
+      out += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return out;
+  };
+  return `PO-${seg()}-${seg()}-${seg()}`;
+}
+
+let memoryLicensesCache: any[] = [
+  {
+    id: "lic_PO_VIP1_2026_8899",
+    licenseKey: "PO-VIP1-2026-8899",
+    status: "ACTIVE",
+    ownerEmail: "trade.vip@gmail.com",
+    plan: "LIFETIME",
+    maxActivations: 0,
+    activationCount: 0,
+    createdAt: new Date().toISOString(),
+    notes: "Default Master VIP Overlay Key",
+  },
+  {
+    id: "lic_PO_TRADER_PRO_0001",
+    licenseKey: "PO-TRADER-PRO-0001",
+    status: "ACTIVE",
+    ownerEmail: "",
+    plan: "LIFETIME",
+    maxActivations: 0,
+    activationCount: 0,
+    createdAt: new Date().toISOString(),
+    notes: "Starter Overlay License Key",
+  },
+];
+
+async function loadLicensesFromFirestore(): Promise<any[]> {
+  try {
+    const docs = await fetchAllFirestoreCollectionDocs(FIRESTORE_LICENSES_URL);
+    if (docs.length > 0) {
+      const list = docs
+        .map((d: any) => fromFirestoreDoc(d))
+        .filter((l: any) => !!l.licenseKey);
+      if (list.length > 0) {
+        const mergedMap = new Map<string, any>();
+        memoryLicensesCache.forEach((l) => mergedMap.set(normalizeLicenseKeyStr(l.licenseKey), l));
+        list.forEach((l: any) => mergedMap.set(normalizeLicenseKeyStr(l.licenseKey), l));
+        memoryLicensesCache = Array.from(mergedMap.values());
+        return memoryLicensesCache;
+      }
+    }
+  } catch (_e) {}
+  return memoryLicensesCache;
+}
+
+async function saveLicenseToFirestore(license: any) {
+  const cleanKey = normalizeLicenseKeyStr(license.licenseKey);
+  if (!cleanKey) return;
+  const docId = license.id || `lic_${cleanKey.replace(/[^A-Z0-9]/g, "_")}`;
+  license.id = docId;
+  license.licenseKey = cleanKey;
+  try {
+    await fetch(`${FIRESTORE_LICENSES_DOC_BASE}/${encodeURIComponent(docId)}?key=${FIRESTORE_API_KEY}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fields: toFirestoreFields(license) }),
+    });
+  } catch (_e) {}
+}
+
+function isUserActiveRecord(u: any): boolean {
+  if (!u || !u.email) return false;
+  const clean = String(u.email).trim().toLowerCase();
+  const rawStatus = String(u.status || "").toUpperCase();
+  return (
+    isServerAdminEmail(clean) ||
+    String(u.role || "").toUpperCase() === "ADMIN" ||
+    u.approved === true ||
+    u.active === true ||
+    rawStatus === "ACTIVE" ||
+    rawStatus === "APPROVED"
+  );
+}
+
+function generateUniqueServerLicenseCode(): string {
+  for (let i = 0; i < 15; i++) {
+    const candidate = generateRandomLicenseKeyCode();
+    if (!memoryLicensesCache.some((l) => normalizeLicenseKeyStr(l.licenseKey) === candidate)) {
+      return candidate;
+    }
+  }
+  return generateRandomLicenseKeyCode();
+}
+
+async function ensureLicenseForActiveUser(userObj: any, loadLicensesFirst = false): Promise<{ license: any | null; created: boolean }> {
+  if (!isUserActiveRecord(userObj)) {
+    return { license: null, created: false };
+  }
+  if (loadLicensesFirst) {
+    await loadLicensesFromFirestore();
+  }
+  const cleanEmail = String(userObj.email || "").trim().toLowerCase();
+  const userKey = normalizeLicenseKeyStr(userObj.licenseKey);
+
+  let found =
+    (cleanEmail === "trade.vip@gmail.com"
+      ? memoryLicensesCache.find((l) => normalizeLicenseKeyStr(l.licenseKey) === "PO-VIP1-2026-8899")
+      : undefined) ||
+    memoryLicensesCache.find((l) => String(l.ownerEmail || "").trim().toLowerCase() === cleanEmail) ||
+    (userKey ? memoryLicensesCache.find((l) => normalizeLicenseKeyStr(l.licenseKey) === userKey) : undefined);
+
+  if (found) {
+    let changed = false;
+    if (!found.ownerEmail) {
+      found.ownerEmail = cleanEmail;
+      changed = true;
+    }
+    if (normalizeLicenseKeyStr(userObj.licenseKey) !== normalizeLicenseKeyStr(found.licenseKey)) {
+      userObj.licenseKey = normalizeLicenseKeyStr(found.licenseKey);
+      await saveUserToFirestore(userObj);
+    }
+    if (changed) {
+      await saveLicenseToFirestore(found);
+    }
+    return { license: found, created: false };
+  }
+
+  const keyCode = userKey && userKey.length >= 6 ? userKey : generateUniqueServerLicenseCode();
+  const docId = `lic_${keyCode.replace(/[^A-Z0-9]/g, "_")}`;
+  const newLicense = {
+    id: docId,
+    licenseKey: keyCode,
+    status: "ACTIVE",
+    ownerEmail: cleanEmail,
+    plan: userObj.plan || "LIFETIME",
+    maxActivations: 0,
+    activationCount: 0,
+    createdAt: new Date().toISOString(),
+    activatedAt: "",
+    expiresAt: userObj.expiresAt || "",
+    notes: "Auto-issued for Active Account",
+  };
+
+  memoryLicensesCache.unshift(newLicense);
+  userObj.licenseKey = keyCode;
+  await Promise.allSettled([saveLicenseToFirestore(newLicense), saveUserToFirestore(userObj)]);
+  return { license: newLicense, created: true };
+}
+
+async function ensureLicensesForAllActiveUsers(fetchUsersFirst = true): Promise<number> {
+  try {
+    if (fetchUsersFirst) {
+      const documents = await fetchAllFirestoreCollectionDocs(FIRESTORE_USERS_URL);
+      if (documents.length > 0) {
+        const map = new Map<string, any>();
+        memoryUsersCache.forEach((u) => u && u.email && map.set(String(u.email).toLowerCase(), u));
+        documents.forEach((doc: any) => {
+          const u = fromFirestoreDoc(doc);
+          const email = String(u.email || "").trim().toLowerCase();
+          if (!email) return;
+          const isAdmin = isServerAdminEmail(email) || u.role === "ADMIN";
+          const rawStatus = String(u.status || "").toUpperCase();
+          const isApproved = isAdmin || u.approved === true || rawStatus === "ACTIVE" || rawStatus === "APPROVED";
+          const isActive = isAdmin || u.active === true || rawStatus === "ACTIVE" || rawStatus === "APPROVED";
+          const uid = u.uid || u.id || doc.name?.split("/").pop() || getCanonicalUID(email);
+          map.set(email, {
+            ...u,
+            id: uid,
+            uid,
+            email,
+            role: isAdmin ? "ADMIN" : "USER",
+            status: isApproved || isActive ? "ACTIVE" : (rawStatus || "PENDING"),
+            approved: isApproved,
+            active: isActive,
+            licenseKey: u.licenseKey ? normalizeLicenseKeyStr(u.licenseKey) : "",
+          });
+        });
+        memoryUsersCache = Array.from(map.values());
+      }
+      await loadLicensesFromFirestore();
+    }
+
+    let issuedCount = 0;
+    const activeTargets = memoryUsersCache.filter((u) => isUserActiveRecord(u));
+    const batchSize = 15;
+    for (let i = 0; i < activeTargets.length; i += batchSize) {
+      const slice = activeTargets.slice(i, i + batchSize);
+      const results = await Promise.all(slice.map((u) => ensureLicenseForActiveUser(u, false)));
+      issuedCount += results.filter((r) => r.created).length;
+    }
+    return issuedCount;
+  } catch (_e) {
+    return 0;
+  }
+}
+
+function getRequestAdminEmail(req: express.Request): string {
+  const headerVal = req.headers["x-admin-email"];
+  const raw =
+    (typeof headerVal === "string" ? headerVal : Array.isArray(headerVal) ? headerVal[0] : "") ||
+    (req.body && typeof req.body.adminEmail === "string" ? req.body.adminEmail : "") ||
+    (typeof req.query.adminEmail === "string" ? req.query.adminEmail : "");
+  return String(raw || "").trim().toLowerCase();
+}
+
+app.get("/api/licenses/my", async (req, res) => {
+  try {
+    const cleanEmail = String(req.query.email || "").trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      return res.status(400).json({ success: false, error: "Valid email query parameter is required." });
+    }
+    const uid = getCanonicalUID(cleanEmail);
+    let userObj = memoryUsersCache.find(
+      (u) => (u.email || "").toLowerCase() === cleanEmail || u.uid === uid || u.id === uid
+    );
+
+    if (!userObj || !userObj.licenseKey || !isUserActiveRecord(userObj)) {
+      try {
+        const uResp = await fetch(`${FIRESTORE_USERS_DOC_BASE}/${encodeURIComponent(uid)}?key=${FIRESTORE_API_KEY}`, { cache: "no-cache" });
+        if (uResp.ok) {
+          const uDoc = await uResp.json();
+          const parsed = fromFirestoreDoc(uDoc);
+          if (parsed && parsed.email) {
+            userObj = { ...parsed, id: uid, uid, email: cleanEmail };
+            const idx = memoryUsersCache.findIndex((u) => (u.email || "").toLowerCase() === cleanEmail || u.uid === uid);
+            if (idx >= 0) memoryUsersCache[idx] = userObj;
+            else memoryUsersCache.unshift(userObj);
+          }
+        }
+      } catch (_e) {}
+    }
+
+    if (!userObj && isServerAdminEmail(cleanEmail)) {
+      userObj = {
+        id: uid,
+        uid,
+        email: cleanEmail,
+        role: "ADMIN",
+        status: "ACTIVE",
+        approved: true,
+        active: true,
+        plan: "LIFETIME",
+      };
+    }
+
+    if (!userObj || !isUserActiveRecord(userObj)) {
+      return res.json({
+        success: false,
+        status: userObj?.status || "PENDING",
+        licenseKey: "",
+        error: "License key will be issued automatically once your account is ACTIVE.",
+      });
+    }
+
+    const { license } = await ensureLicenseForActiveUser(userObj, true);
+    return res.json({
+      success: true,
+      status: license?.status || "ACTIVE",
+      licenseKey: license?.licenseKey || userObj.licenseKey || "",
+      license,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/licenses/sync-active", async (req, res) => {
+  try {
+    const adminEmail = getRequestAdminEmail(req);
+    if (!isServerAdminEmail(adminEmail)) {
+      return res.status(403).json({ success: false, error: "Admin access required." });
+    }
+    const issuedCount = await ensureLicensesForAllActiveUsers(true);
+    return res.json({
+      success: true,
+      issuedCount,
+      licenses: memoryLicensesCache,
+      users: memoryUsersCache,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get("/api/licenses", async (req, res) => {
+  try {
+    const adminEmail = getRequestAdminEmail(req);
+    if (!isServerAdminEmail(adminEmail)) {
+      return res.status(403).json({ success: false, error: "Admin access required." });
+    }
+    await ensureLicensesForAllActiveUsers(true);
+    return res.json({ success: true, licenses: memoryLicensesCache });
+  } catch (_err: any) {
+    return res.json({ success: true, licenses: memoryLicensesCache });
+  }
+});
+
+app.post("/api/licenses", async (req, res) => {
+  try {
+    const adminEmail = getRequestAdminEmail(req);
+    if (!isServerAdminEmail(adminEmail)) {
+      return res.status(403).json({ success: false, error: "Admin access required." });
+    }
+    const body = req.body || {};
+    const rawKey = body.licenseKey ? normalizeLicenseKeyStr(body.licenseKey) : generateRandomLicenseKeyCode();
+    if (!rawKey || rawKey.length < 6 || rawKey.length > 48) {
+      return res.status(400).json({ success: false, error: "License key must be between 6 and 48 characters." });
+    }
+    const docId = `lic_${rawKey.replace(/[^A-Z0-9]/g, "_")}`;
+    await loadLicensesFromFirestore();
+
+    const existingIdx = memoryLicensesCache.findIndex(
+      (l) => normalizeLicenseKeyStr(l.licenseKey) === rawKey || l.id === docId
+    );
+    const maxActNum = Number(body.maxActivations);
+    const maxActivations = Number.isFinite(maxActNum) && maxActNum > 0 ? Math.floor(maxActNum) : 0;
+    const status = String(body.status || "ACTIVE").toUpperCase() === "REVOKED" ? "REVOKED" : "ACTIVE";
+
+    const licenseObj = {
+      id: docId,
+      licenseKey: rawKey,
+      status,
+      ownerEmail: typeof body.ownerEmail === "string" ? body.ownerEmail.trim().toLowerCase().slice(0, 120) : "",
+      plan: typeof body.plan === "string" && body.plan.trim() ? body.plan.trim().slice(0, 32) : "LIFETIME",
+      maxActivations,
+      activationCount:
+        typeof body.activationCount === "number"
+          ? body.activationCount
+          : existingIdx >= 0
+          ? memoryLicensesCache[existingIdx].activationCount || 0
+          : 0,
+      createdAt: existingIdx >= 0 ? memoryLicensesCache[existingIdx].createdAt : new Date().toISOString(),
+      activatedAt: existingIdx >= 0 ? memoryLicensesCache[existingIdx].activatedAt || "" : "",
+      expiresAt: typeof body.expiresAt === "string" ? body.expiresAt.trim().slice(0, 64) : "",
+      notes: typeof body.notes === "string" ? body.notes.trim().slice(0, 160) : "",
+    };
+
+    if (existingIdx >= 0) {
+      memoryLicensesCache[existingIdx] = licenseObj;
+    } else {
+      memoryLicensesCache.unshift(licenseObj);
+    }
+
+    await saveLicenseToFirestore(licenseObj);
+    return res.json({ success: true, license: licenseObj, licenses: memoryLicensesCache });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/licenses/status", async (req, res) => {
+  try {
+    const adminEmail = getRequestAdminEmail(req);
+    if (!isServerAdminEmail(adminEmail)) {
+      return res.status(403).json({ success: false, error: "Admin access required." });
+    }
+    const { id, licenseKey, status } = req.body || {};
+    const cleanKey = normalizeLicenseKeyStr(licenseKey || id);
+    await loadLicensesFromFirestore();
+    const target = memoryLicensesCache.find(
+      (l) => l.id === id || normalizeLicenseKeyStr(l.licenseKey) === cleanKey
+    );
+    if (!target) {
+      return res.status(404).json({ success: false, error: "License key not found." });
+    }
+    const nextStatus =
+      String(status || "").toUpperCase() === "REVOKED"
+        ? "REVOKED"
+        : String(status || "").toUpperCase() === "ACTIVE"
+        ? "ACTIVE"
+        : target.status === "ACTIVE"
+        ? "REVOKED"
+        : "ACTIVE";
+    target.status = nextStatus;
+    await saveLicenseToFirestore(target);
+    return res.json({ success: true, license: target, licenses: memoryLicensesCache });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete("/api/licenses/:id", async (req, res) => {
+  try {
+    const adminEmail = getRequestAdminEmail(req);
+    if (!isServerAdminEmail(adminEmail)) {
+      return res.status(403).json({ success: false, error: "Admin access required." });
+    }
+    const rawId = String(req.params.id || "").trim();
+    const cleanKey = normalizeLicenseKeyStr(rawId);
+    await loadLicensesFromFirestore();
+    const target = memoryLicensesCache.find(
+      (l) => l.id === rawId || normalizeLicenseKeyStr(l.licenseKey) === cleanKey
+    );
+    const docId =
+      target?.id ||
+      (rawId.startsWith("lic_") ? rawId : `lic_${cleanKey.replace(/[^A-Z0-9]/g, "_")}`);
+    memoryLicensesCache = memoryLicensesCache.filter(
+      (l) => l.id !== docId && normalizeLicenseKeyStr(l.licenseKey) !== cleanKey
+    );
+    try {
+      await fetch(`${FIRESTORE_LICENSES_DOC_BASE}/${encodeURIComponent(docId)}?key=${FIRESTORE_API_KEY}`, {
+        method: "DELETE",
+      });
+    } catch (_e) {}
+    return res.json({ success: true, licenses: memoryLicensesCache });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/licenses/verify", async (req, res) => {
+  try {
+    const rawKey = req.body && typeof req.body.licenseKey === "string" ? req.body.licenseKey : "";
+    const cleanKey = normalizeLicenseKeyStr(rawKey);
+    if (!cleanKey || cleanKey.length < 6 || cleanKey.length > 48) {
+      return res.status(400).json({ valid: false, error: "Please enter a valid License Number." });
+    }
+
+    const licenses = await loadLicensesFromFirestore();
+    const docId = `lic_${cleanKey.replace(/[^A-Z0-9]/g, "_")}`;
+    let found = licenses.find(
+      (l) => normalizeLicenseKeyStr(l.licenseKey) === cleanKey || l.id === docId
+    );
+
+    if (!found) {
+      try {
+        const directResp = await fetch(`${FIRESTORE_LICENSES_DOC_BASE}/${encodeURIComponent(docId)}?key=${FIRESTORE_API_KEY}`, {
+          cache: "no-cache",
+        });
+        if (directResp.ok) {
+          const directDoc = await directResp.json();
+          const parsed = fromFirestoreDoc(directDoc);
+          if (parsed && parsed.licenseKey) {
+            found = parsed;
+            memoryLicensesCache.unshift(parsed);
+          }
+        }
+      } catch (_e) {}
+    }
+
+    if (!found) {
+      return res.status(404).json({ valid: false, error: "Invalid License Number. Please check with Admin." });
+    }
+    if (String(found.status || "").toUpperCase() !== "ACTIVE") {
+      return res.status(403).json({ valid: false, error: "This License Number has been revoked." });
+    }
+    if (found.expiresAt) {
+      const expMs = Date.parse(found.expiresAt);
+      if (!Number.isNaN(expMs) && expMs < Date.now()) {
+        return res.status(403).json({ valid: false, error: "This License Number has expired." });
+      }
+    }
+    const maxAct = Number(found.maxActivations || 0);
+    const curAct = Number(found.activationCount || 0);
+    if (maxAct > 0 && curAct >= maxAct) {
+      return res.status(403).json({ valid: false, error: "License activation limit reached (" + maxAct + ")." });
+    }
+
+    found.activationCount = curAct + 1;
+    found.activatedAt = new Date().toISOString();
+    await saveLicenseToFirestore(found);
+
+    return res.json({
+      valid: true,
+      success: true,
+      license: {
+        id: found.id,
+        licenseKey: found.licenseKey,
+        status: found.status,
+        ownerEmail: found.ownerEmail || "",
+        plan: found.plan || "LIFETIME",
+        maxActivations: maxAct,
+        activationCount: found.activationCount,
+        activatedAt: found.activatedAt,
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ valid: false, success: false, error: err.message });
   }
 });
 
@@ -1208,6 +1750,8 @@ async function main() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Pocket Option AI Server running on http://localhost:${PORT}`);
+    // Auto-issue license keys to all existing active users on boot
+    ensureLicensesForAllActiveUsers(true).catch(() => {});
   });
 }
 
