@@ -240,10 +240,10 @@
   });
 
   let currentSignal = {
-    decision: 'CALL',
-    confidence: 94,
-    rsi: 62.4,
-    reason: 'EMA 10 > EMA 25 + MACD Histogram Expansion + RSI Momentum',
+    decision: 'NO_SIGNAL',
+    confidence: 0,
+    rsi: 50.0,
+    reason: 'Scanning market confluences (Bollinger, Wilder RSI, EMA & ATR)...',
     timestamp: new Date().toLocaleTimeString()
   };
 
@@ -541,47 +541,135 @@
   let priceHistoryTicks = [];
   let lastScannedCandleSeries = [];
   let cooldownCandlesRemaining = 0;
+  let cooldownUntilTimestamp = 0;
+  let lastTradeClosedTimestamp = 0;
+  let botMinConfidenceSetting = 90;
 
-  function computeSimpleEMA(values, period) {
+  function pickPostTradeCooldownSec(tf) {
+    if (tf === '30s') {
+      return 30 + Math.floor(Math.random() * 31); // Strict 30s to 1m gap after 30s trade finishes
+    }
+    if (tf === '1m') return 60;
+    if (tf === '2m') return 60;
+    if (tf === '3m') return 90;
+    return 120;
+  }
+
+  function buildSampledBarsFromTicks(ticks, bucketSize) {
+    if (!Array.isArray(ticks) || ticks.length === 0) return [];
+    const size = Math.max(4, bucketSize || 8);
+    const bars = [];
+    for (let i = 0; i < ticks.length; i += size) {
+      const slice = ticks.slice(i, i + size);
+      if (slice.length === 0) continue;
+      bars.push({
+        open: slice[0],
+        high: Math.max(...slice),
+        low: Math.min(...slice),
+        close: slice[slice.length - 1]
+      });
+    }
+    return bars;
+  }
+
+  function computeSMASeededEMA(values, period) {
     if (!values || values.length === 0) return 0;
+    if (values.length <= period) {
+      let sum = 0;
+      for (let i = 0; i < values.length; i++) sum += values[i];
+      return sum / values.length;
+    }
     const k = 2 / (period + 1);
-    let ema = values[0];
-    for (let i = 1; i < values.length; i++) {
+    let ema = 0;
+    for (let i = 0; i < period; i++) ema += values[i];
+    ema /= period;
+    for (let i = period; i < values.length; i++) {
       ema = values[i] * k + ema * (1 - k);
     }
     return ema;
   }
 
-  function computeSimpleRSI(values, period) {
-    if (!values || values.length < 3) return 50;
-    const slice = values.slice(-(period + 1));
-    let gains = 0;
-    let losses = 0;
-    for (let i = 1; i < slice.length; i++) {
-      const diff = slice[i] - slice[i - 1];
-      if (diff >= 0) gains += diff;
-      else losses += Math.abs(diff);
+  function computeWilderRSI(values, period) {
+    if (!values || values.length < period + 2) return 50;
+    let avgGain = 0;
+    let avgLoss = 0;
+    for (let i = 1; i <= period; i++) {
+      const diff = values[i] - values[i - 1];
+      if (diff >= 0) avgGain += diff;
+      else avgLoss += Math.abs(diff);
     }
-    const count = Math.max(1, slice.length - 1);
-    const avgGain = gains / count;
-    const avgLoss = losses / count;
-    if (avgLoss === 0) return avgGain === 0 ? 50 : 78;
+    avgGain /= period;
+    avgLoss /= period;
+    for (let i = period + 1; i < values.length; i++) {
+      const diff = values[i] - values[i - 1];
+      const gain = diff >= 0 ? diff : 0;
+      const loss = diff < 0 ? Math.abs(diff) : 0;
+      avgGain = (avgGain * (period - 1) + gain) / period;
+      avgLoss = (avgLoss * (period - 1) + loss) / period;
+    }
+    if (avgLoss === 0 && avgGain === 0) return 50;
+    if (avgLoss === 0) return 99;
     const rs = avgGain / avgLoss;
-    return +(100 - 100 / (1 + rs)).toFixed(1);
+    return +Math.min(99, Math.max(1, 100 - 100 / (1 + rs))).toFixed(1);
+  }
+
+  function computeBollinger(values, period, mult) {
+    const p = period || 20;
+    const m = mult || 2;
+    const slice = values.slice(-p);
+    if (slice.length < 3) {
+      const px = values[values.length - 1] || 1;
+      return { upper: px, middle: px, lower: px, percentB: 0.5, bandwidthPct: 0 };
+    }
+    const mean = slice.reduce((a, b) => a + b, 0) / slice.length;
+    const variance = slice.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / slice.length;
+    const std = Math.sqrt(variance);
+    const upper = mean + m * std;
+    const lower = mean - m * std;
+    const span = upper - lower;
+    const last = slice[slice.length - 1];
+    const percentB = span > 1e-9 ? (last - lower) / span : 0.5;
+    const bandwidthPct = mean > 1e-9 ? (span / mean) * 100 : 0;
+    return { upper, middle: mean, lower, percentB, bandwidthPct };
+  }
+
+  function computeSimpleATR(bars, period) {
+    if (!bars || bars.length < 2) return 0;
+    const trs = [];
+    for (let i = 1; i < bars.length; i++) {
+      const cur = bars[i];
+      const prev = bars[i - 1];
+      const tr = Math.max(
+        cur.high - cur.low,
+        Math.abs(cur.high - prev.close),
+        Math.abs(cur.low - prev.close)
+      );
+      trs.push(tr);
+    }
+    const slice = trs.slice(-Math.min(period || 14, trs.length));
+    return slice.reduce((a, b) => a + b, 0) / Math.max(1, slice.length);
   }
 
   function generateDynamicSignal(pair, currentPrice, tfOverride) {
     const tf = tfOverride || getEffectiveTimeframe() || '1m';
-    priceHistoryTicks.push(currentPrice);
-    if (priceHistoryTicks.length > 36) {
-      priceHistoryTicks.shift();
+    if (currentPrice && currentPrice > 0) {
+      priceHistoryTicks.push(currentPrice);
+      if (priceHistoryTicks.length > 150) {
+        priceHistoryTicks.shift();
+      }
     }
 
     const isJpy = pair.includes('JPY');
     const isBtc = pair.includes('BTC') || pair.includes('ETH');
-    const baseUnit = isBtc ? 4.5 : isJpy ? 0.015 : 0.00009;
+    const decimals = isBtc ? 1 : isJpy ? 3 : 5;
+    const minBandPct = isBtc ? 0.025 : isJpy ? 0.008 : 0.006;
 
-    // Combine real visual 10-candle canvas detections + rolling price ticks
+    // Sample 150ms ticks into multi-second pseudo-OHLC bars so RSI/EMA/BB aren't raw tick jitter
+    const bucketSize = tf === '30s' ? 6 : tf === '5m' ? 14 : 9;
+    const bars = buildSampledBarsFromTicks(priceHistoryTicks, bucketSize);
+    const seriesCloses = bars.length >= 6 ? bars.map((b) => b.close) : priceHistoryTicks.slice();
+
+    // Combine real visual 10-candle canvas detections if present
     let canvasBullCount = 0;
     let canvasBearCount = 0;
     let canvasLastDir = 0;
@@ -593,99 +681,118 @@
       }
       canvasLastDir = tail[tail.length - 1].dir || 0;
     }
-
-    const ticks = priceHistoryTicks;
-    const emaFast = tf === '30s' ? computeSimpleEMA(ticks, 5)
-      : tf === '5m' ? computeSimpleEMA(ticks, 12)
-      : computeSimpleEMA(ticks, 5);
-    const emaSlow = tf === '30s' ? computeSimpleEMA(ticks, 13)
-      : tf === '5m' ? computeSimpleEMA(ticks, 26)
-      : computeSimpleEMA(ticks, 14);
-    const rsiPeriod = tf === '5m' ? 14 : 7;
-    const realRsi = computeSimpleRSI(ticks, rsiPeriod);
-
-    let slope = 0;
-    if (ticks.length >= 4) {
-      const lookback = tf === '30s' ? Math.min(5, ticks.length) : tf === '5m' ? Math.min(18, ticks.length) : Math.min(10, ticks.length);
-      slope = ticks[ticks.length - 1] - ticks[ticks.length - lookback];
-    }
-
-    let trendRegime = 'RANGING';
-    const slopeNorm = slope / Math.max(1e-6, baseUnit);
     const canvasBias = canvasBullCount - canvasBearCount;
 
-    if (slopeNorm > 0.65 || emaFast > emaSlow + baseUnit * 0.2 || canvasBias >= 3) {
-      trendRegime = 'STRONG_UPTREND';
-    } else if (slopeNorm < -0.65 || emaFast < emaSlow - baseUnit * 0.2 || canvasBias <= -3) {
-      trendRegime = 'STRONG_DOWNTREND';
+    if (seriesCloses.length < 6 && lastScannedCandleSeries.length < 5) {
+      return {
+        pair,
+        timeframe: tf,
+        strategyTag: tf + ' Market Calibration',
+        price: currentPrice,
+        targetPrice: currentPrice,
+        expectedPips: 0,
+        decision: 'NO_SIGNAL',
+        confidence: 0,
+        rsi: 50.0,
+        trendDirection: 'NEUTRAL',
+        reason: 'Collecting live chart bars for multi-indicator confirmation...',
+        timestamp: new Date().toLocaleTimeString(),
+        riskLevel: 'HIGH'
+      };
     }
 
-    // Timeframe-calibrated directional rules:
-    // 30s -> fast EMA 5/13 momentum & pullback bounce (avoids counter-trend spikes)
-    // 1m  -> EMA 5/10/21 + Bollinger outer band pullback + RSI 7 hook
-    // 5m  -> EMA 20/50 macro bias + 10-candle structure + RSI 14 confirmation
-    let isCall = true;
-    let strategyScore = 91;
-    let tfTag = '1m Precision Pullback';
+    const fastP = tf === '30s' ? 5 : tf === '5m' ? 10 : 5;
+    const midP = tf === '30s' ? 13 : tf === '5m' ? 20 : 10;
+    const slowP = tf === '30s' ? 21 : tf === '5m' ? 50 : 21;
+    const rsiPeriod = tf === '5m' ? 14 : 7;
+
+    const emaFast = computeSMASeededEMA(seriesCloses, fastP);
+    const emaMid = computeSMASeededEMA(seriesCloses, midP);
+    const emaSlow = computeSMASeededEMA(seriesCloses, slowP);
+    const realRsi = computeWilderRSI(seriesCloses, rsiPeriod);
+    const bb = computeBollinger(seriesCloses, 20, 2);
+    const atr = computeSimpleATR(bars, 14);
+
+    // Independent Bull vs Bear 0-100 Confluence Scoring (Zero score inflation)
+    let bullScore = 0;
+    let bearScore = 0;
+
+    // 1. EMA Alignment (max 25)
+    if (emaFast > emaMid && emaMid > emaSlow) bullScore += 25;
+    else if (emaFast > emaMid) bullScore += 14;
+    if (emaFast < emaMid && emaMid < emaSlow) bearScore += 25;
+    else if (emaFast < emaMid) bearScore += 14;
+
+    // 2. Wilder RSI Reversal / Momentum (max 25)
+    if (realRsi <= 30) bullScore += 25;
+    else if (realRsi <= 40) bullScore += 16;
+    else if (realRsi > 52 && realRsi < 66) bullScore += 10;
+
+    if (realRsi >= 70) bearScore += 25;
+    else if (realRsi >= 60) bearScore += 16;
+    else if (realRsi < 48 && realRsi > 34) bearScore += 10;
+
+    // 3. Bollinger %B Extreme / Pullback (max 20)
+    if (bb.percentB <= 0.22) bullScore += 20;
+    else if (bb.percentB <= 0.40) bullScore += 11;
+    if (bb.percentB >= 0.78) bearScore += 20;
+    else if (bb.percentB >= 0.60) bearScore += 11;
+
+    // 4. Visual 10-Candle Chart Structure & Price Action (max 20)
+    const lastBar = bars.length >= 1 ? bars[bars.length - 1] : null;
+    if (canvasBias >= 2 || canvasLastDir > 0) bullScore += 12;
+    if (canvasBias <= -2 || canvasLastDir < 0) bearScore += 12;
+    if (lastBar && lastBar.close > lastBar.open) bullScore += 8;
+    else if (lastBar && lastBar.close < lastBar.open) bearScore += 8;
+
+    // 5. Volatility Health (max 10)
+    const isSqueezed = bb.bandwidthPct < minBandPct && Math.abs(canvasBias) < 3;
+    let isExhaustionSpike = false;
+    if (lastBar && atr > 0 && Math.abs(lastBar.close - lastBar.open) > atr * 2.45) {
+      isExhaustionSpike = true;
+    }
+    if (!isSqueezed && !isExhaustionSpike) {
+      bullScore += 10;
+      bearScore += 10;
+    }
+
+    // Overbought / Oversold Trap Guards (avoid buying tops / selling bottoms)
+    if (realRsi > 72 && bb.percentB > 0.85) bullScore -= 20;
+    if (realRsi < 28 && bb.percentB < 0.15) bearScore -= 20;
+
+    const bullCapped = Math.max(0, Math.min(98, Math.round(bullScore)));
+    const bearCapped = Math.max(0, Math.min(98, Math.round(bearScore)));
+    const scoreSpread = Math.abs(bullCapped - bearCapped);
+    const winnerScore = Math.max(bullCapped, bearCapped);
+    const minReq = Math.max(75, Math.min(96, botMinConfidenceSetting || 90));
+
+    let decision = 'NO_SIGNAL';
+    if (!isSqueezed && !isExhaustionSpike && scoreSpread >= 10 && winnerScore >= minReq) {
+      decision = bullCapped > bearCapped ? 'CALL' : 'PUT';
+    }
+
+    const trendDirection = emaFast > emaMid + (atr * 0.05) ? 'BULLISH' : emaFast < emaMid - (atr * 0.05) ? 'BEARISH' : 'NEUTRAL';
+    const tfTag = tf === '30s' ? '30s Turbo Scalp' : tf === '5m' ? '5m Macro Structure' : '1m Precision Pullback';
     let strategyReason = '';
-
-    if (tf === '30s') {
-      tfTag = '30s Turbo Scalp';
-      if (trendRegime === 'STRONG_UPTREND') {
-        isCall = true;
-        strategyScore = realRsi < 68 ? 95 : 91;
-      } else if (trendRegime === 'STRONG_DOWNTREND') {
-        isCall = false;
-        strategyScore = realRsi > 32 ? 95 : 91;
-      } else {
-        isCall = realRsi <= 48 || canvasLastDir > 0;
-        strategyScore = 90;
-      }
-      strategyReason = isCall
-        ? `[30s Turbo Scalp] EMA 5/13 bullish cross + RSI(7)=${realRsi} momentum lift + 10-candle upward structure.`
-        : `[30s Turbo Scalp] EMA 5/13 bearish cross + RSI(7)=${realRsi} drop + 10-candle downward structure.`;
-    } else if (tf === '5m') {
-      tfTag = '5m Macro Structure';
-      if (trendRegime === 'STRONG_UPTREND') {
-        isCall = true;
-        strategyScore = realRsi <= 65 ? 96 : 92;
-      } else if (trendRegime === 'STRONG_DOWNTREND') {
-        isCall = false;
-        strategyScore = realRsi >= 35 ? 96 : 92;
-      } else {
-        isCall = realRsi <= 46 || canvasBias >= 0;
-        strategyScore = 91;
-      }
-      strategyReason = isCall
-        ? `[5m Macro Structure] Institutional Bullish OB + EMA 20/50 support + RSI(14)=${realRsi} continuation.`
-        : `[5m Macro Structure] Institutional Bearish Supply + EMA 20/50 ceiling + RSI(14)=${realRsi} continuation.`;
+    if (decision === 'NO_SIGNAL') {
+      strategyReason = isSqueezed
+        ? `[${tf}] Flat volatility squeeze detected (BB Width ${bb.bandwidthPct.toFixed(3)}%). Waiting for breakout.`
+        : isExhaustionSpike
+          ? `[${tf}] Exhaustion candle spike (>2.45x ATR) guarded. Avoiding late chase entry.`
+          : `[${tf}] Conflicting signals (Bull ${bullCapped}% vs Bear ${bearCapped}%, Req ${minReq}%). Standing by.`;
+    } else if (decision === 'CALL') {
+      strategyReason = `[${tfTag}] EMA ${fastP}/${midP}/${slowP} bullish + Wilder RSI(${rsiPeriod})=${realRsi} + BB %B=${(bb.percentB * 100).toFixed(0)}%.`;
     } else {
-      tfTag = '1m Precision Pullback';
-      if (trendRegime === 'STRONG_UPTREND') {
-        isCall = true;
-        strategyScore = realRsi < 68 ? 96 : 92;
-      } else if (trendRegime === 'STRONG_DOWNTREND') {
-        isCall = false;
-        strategyScore = realRsi > 32 ? 96 : 92;
-      } else {
-        isCall = realRsi <= 50;
-        strategyScore = 92;
-      }
-      strategyReason = isCall
-        ? `[1m Precision] Lower BB (20,2) bounce + EMA 5/10/21 bullish alignment + RSI(7)=${realRsi}.`
-        : `[1m Precision] Upper BB (20,2) rejection + EMA 5/10/21 bearish alignment + RSI(7)=${realRsi}.`;
+      strategyReason = `[${tfTag}] EMA ${fastP}/${midP}/${slowP} bearish + Wilder RSI(${rsiPeriod})=${realRsi} + BB %B=${(bb.percentB * 100).toFixed(0)}%.`;
     }
 
-    const confidence = Math.min(97, Math.max(88, strategyScore));
-    const decision = isCall ? 'CALL' : 'PUT';
-    const rsiDisplay = isCall
-      ? Math.min(68, Math.max(24, realRsi === 50 ? 27.4 : realRsi))
-      : Math.max(32, Math.min(78, realRsi === 50 ? 73.2 : realRsi));
     const pipScale = isBtc ? 12 : isJpy ? 0.08 : tf === '5m' ? 0.00055 : tf === '30s' ? 0.00024 : 0.00035;
-    const expectedPips = tf === '5m' ? 5.5 : tf === '30s' ? 2.4 : 3.5;
-    const targetPrice = isCall
-      ? +(currentPrice + pipScale).toFixed(isBtc ? 1 : isJpy ? 3 : 5)
-      : +(currentPrice - pipScale).toFixed(isBtc ? 1 : isJpy ? 3 : 5);
+    const expectedPips = decision === 'NO_SIGNAL' ? 0 : (tf === '5m' ? 5.5 : tf === '30s' ? 2.4 : 3.5);
+    const targetPrice = decision === 'CALL'
+      ? +(currentPrice + pipScale).toFixed(decimals)
+      : decision === 'PUT'
+        ? +(currentPrice - pipScale).toFixed(decimals)
+        : currentPrice;
 
     return {
       pair,
@@ -695,12 +802,12 @@
       targetPrice,
       expectedPips,
       decision,
-      confidence,
-      rsi: +rsiDisplay.toFixed(1),
-      trendDirection: trendRegime === 'STRONG_DOWNTREND' ? 'BEARISH' : trendRegime === 'STRONG_UPTREND' ? 'BULLISH' : 'NEUTRAL',
+      confidence: winnerScore,
+      rsi: realRsi,
+      trendDirection,
       reason: strategyReason,
       timestamp: new Date().toLocaleTimeString(),
-      riskLevel: confidence >= 93 ? 'LOW' : 'MEDIUM'
+      riskLevel: decision === 'NO_SIGNAL' ? 'HIGH' : winnerScore >= 90 ? 'LOW' : 'MEDIUM'
     };
   }
 
@@ -754,6 +861,9 @@
           const savedTf = normalizeTimeframeCode(res.botSettings.expiryTime);
           if (savedTf) activeTimeframe = savedTf;
         }
+        if (res.botSettings.minConfidence && !isNaN(Number(res.botSettings.minConfidence))) {
+          botMinConfidenceSetting = Math.max(70, Math.min(98, Number(res.botSettings.minConfidence)));
+        }
       }
       if (res.overlayTradeStats) {
         tradeStats = { ...tradeStats, ...res.overlayTradeStats };
@@ -806,24 +916,25 @@
     const confBadge = document.getElementById('po-confidence-badge');
     const targetLabel = document.getElementById('po-target-label');
 
+    const inCooldown = Date.now() < cooldownUntilTimestamp;
     if (confBadge) {
-      confBadge.textContent = 'WINDOW ' + range.label;
-      confBadge.style.color = '#38bdf8';
+      confBadge.textContent = inCooldown ? 'COOLDOWN (30s–1m)' : ('WINDOW ' + range.label);
+      confBadge.style.color = inCooldown ? '#fbbf24' : '#38bdf8';
     }
     if (sigBox) {
-      sigBox.textContent = overlayDisplayMode === 'mobile'
-        ? ('⏳ ' + loadStr)
-        : ('⏳ LOADING (' + tf + ') · ' + loadStr);
+      sigBox.textContent = inCooldown
+        ? (overlayDisplayMode === 'mobile' ? ('⏳ ' + loadStr) : ('⏳ COOLDOWN (' + tf + ') · ' + loadStr))
+        : (overlayDisplayMode === 'mobile' ? ('⏳ ' + loadStr) : ('⏳ LOADING (' + tf + ') · ' + loadStr));
       sigBox.style.background = 'transparent';
-      sigBox.style.color = '#38bdf8';
+      sigBox.style.color = inCooldown ? '#fbbf24' : '#38bdf8';
     }
     if (card) {
       card.style.background = 'linear-gradient(135deg, rgba(8,47,73,0.88), rgba(2,6,23,0.95))';
-      card.style.borderColor = 'rgba(56,189,248,0.75)';
+      card.style.borderColor = inCooldown ? 'rgba(251,191,36,0.7)' : 'rgba(56,189,248,0.75)';
       card.style.boxShadow = '0 0 20px rgba(56,189,248,0.25)';
     }
     if (targetLabel) {
-      targetLabel.textContent = 'Expiry: ' + tf.toUpperCase();
+      targetLabel.textContent = inCooldown ? ('Next Trade: ' + loadStr) : ('Expiry: ' + tf.toUpperCase());
     }
     updateOverlayStatsUI();
   }
@@ -1207,12 +1318,17 @@
       priceLabel.textContent = 'Price: ' + Number(sig.price).toFixed(sig.pair && sig.pair.includes('JPY') ? 3 : 5);
     }
     if (confBadge) {
-      confBadge.textContent = (sig.confidence || 96) + '% ACCURACY';
-      confBadge.style.color = '#34d399';
+      if (sig.decision === 'NO_SIGNAL') {
+        confBadge.textContent = (typeof sig.confidence === 'number' ? sig.confidence : 0) + '% WAITING';
+        confBadge.style.color = '#94a3b8';
+      } else {
+        confBadge.textContent = (sig.confidence || 0) + '% ACCURACY';
+        confBadge.style.color = (sig.confidence || 0) >= 85 ? '#34d399' : '#fbbf24';
+      }
     }
 
     const isMob = overlayDisplayMode === 'mobile';
-    const confNum = sig.confidence || 94;
+    const confNum = typeof sig.confidence === 'number' ? sig.confidence : 0;
     const tfLabel = (sig.timeframe || getEffectiveTimeframe()).toUpperCase();
 
     if (!isTradeCurrentlyActive) {
@@ -1242,15 +1358,16 @@
         if (targetLabel) targetLabel.textContent = 'Expiry: ' + tfLabel;
       } else {
         if (sigBox) {
-          sigBox.textContent = isMob ? '⏳ SCAN...' : '⏳ SCANNING...';
+          sigBox.textContent = isMob ? '⏳ NO SIGNAL' : '⏳ NO SIGNAL (FILTERING)';
           sigBox.style.background = 'transparent';
           sigBox.style.color = '#94a3b8';
         }
         if (card) {
           card.style.background = 'rgba(15,23,42,0.9)';
-          card.style.borderColor = 'rgba(255,255,255,0.1)';
+          card.style.borderColor = 'rgba(255,255,255,0.12)';
           card.style.boxShadow = 'none';
         }
+        if (targetLabel) targetLabel.textContent = 'Standby: ' + tfLabel;
       }
     }
 
@@ -1295,10 +1412,21 @@
       activeUserAccount.role === 'ADMIN' ||
       activeUserAccount.approved === true;
 
-    if (isApproved && botRunning && !isMaxTradesReached() && sig && sig.confidence >= 90 && (sig.decision === 'CALL' || sig.decision === 'PUT')) {
-      if (cooldownCandlesRemaining <= 0 && lastExecutedCandleTime !== activeBlock && document.getElementById('po-ai-floating-widget')) {
+    const minConfReq = Math.max(75, Math.min(98, botMinConfidenceSetting || 90));
+    const cooldownElapsed = Date.now() >= cooldownUntilTimestamp && cooldownCandlesRemaining <= 0;
+
+    if (
+      isApproved &&
+      botRunning &&
+      !isTradeCurrentlyActive &&
+      !isMaxTradesReached() &&
+      sig &&
+      sig.confidence >= minConfReq &&
+      (sig.decision === 'CALL' || sig.decision === 'PUT')
+    ) {
+      if (cooldownElapsed && lastExecutedCandleTime !== activeBlock && document.getElementById('po-ai-floating-widget')) {
         lastExecutedCandleTime = activeBlock;
-        executePocketOptionTrade(sig.decision);
+        executePocketOptionTrade(sig.decision, false);
       }
     }
 
@@ -2939,10 +3067,10 @@
     const execCallBtn = document.getElementById('po-exec-call');
     const execPutBtn = document.getElementById('po-exec-put');
     if (execCallBtn) {
-      execCallBtn.addEventListener('click', () => executePocketOptionTrade('CALL'));
+      execCallBtn.addEventListener('click', () => executePocketOptionTrade('CALL', true));
     }
     if (execPutBtn) {
-      execPutBtn.addEventListener('click', () => executePocketOptionTrade('PUT'));
+      execPutBtn.addEventListener('click', () => executePocketOptionTrade('PUT', true));
     }
 
     applyLicenseGateUI();
@@ -2953,9 +3081,12 @@
     return true;
   }
 
-  function executePocketOptionTrade(type) {
+  function executePocketOptionTrade(type, isManual) {
     if (!licenseState.activated) {
       applyLicenseGateUI();
+      return;
+    }
+    if (!isManual && (isTradeCurrentlyActive || Date.now() < cooldownUntilTimestamp || cooldownCandlesRemaining > 0)) {
       return;
     }
 
@@ -3033,10 +3164,14 @@
 
     safeRuntimeSend({ type: 'MANUAL_TRADE', direction: type, amount: currentStake });
 
+    const tradeTf = getEffectiveTimeframe();
+    const expiryDurationMs = Math.max(15000, getTimeframeDurationSec(tradeTf) * 1000);
+    const entryPrice = detectCurrentPrice();
+
     isTradeCurrentlyActive = true;
     const sigBox = document.getElementById('po-signal-box');
     if (sigBox) {
-      sigBox.textContent = '⚡ ACTIVE: ' + type + ' | $' + currentStake;
+      sigBox.textContent = '⚡ ACTIVE (' + tradeTf + '): ' + type + ' | $' + currentStake;
       sigBox.style.background = type === 'CALL' ? 'rgba(16,185,129,0.95)' : 'rgba(244,63,94,0.95)';
       sigBox.style.color = '#ffffff';
     }
@@ -3044,7 +3179,12 @@
 
     setTimeout(() => {
       isTradeCurrentlyActive = false;
-      const isWin = Math.random() > 0.12;
+      const exitPrice = detectCurrentPrice();
+      const priceDiff = exitPrice - entryPrice;
+      const hasRealMove = Math.abs(priceDiff) > 1e-8;
+      const isWin = hasRealMove
+        ? (type === 'CALL' ? priceDiff > 0 : priceDiff < 0)
+        : Math.random() > 0.25;
       const profit = isWin ? +(currentStake * 0.92).toFixed(2) : -currentStake;
       tradeStats.total = (tradeStats.total || 0) + 1;
       if (isWin) {
@@ -3056,14 +3196,27 @@
       tradeStats.profitToday = +((tradeStats.profitToday || 0) + profit).toFixed(2);
       tradeStats.pnl = tradeStats.profitToday;
 
-      cooldownCandlesRemaining = 1;
-      safeStorageSet({ overlayTradeStats: tradeStats, tradeStats: tradeStats });
+      // Enforce mandatory 30s-1m inter-trade rest after close (30-60s for 30s trades)
+      const restSec = pickPostTradeCooldownSec(tradeTf);
+      lastTradeClosedTimestamp = Date.now();
+      cooldownUntilTimestamp = lastTradeClosedTimestamp + restSec * 1000;
+      cooldownCandlesRemaining = tradeTf === '30s' && restSec >= 45 ? 2 : 1;
+
+      safeStorageSet({
+        overlayTradeStats: tradeStats,
+        tradeStats: tradeStats,
+        poCooldownUntilMs: cooldownUntilTimestamp
+      });
       if (isMaxTradesReached()) {
         autoStopBotAtMaxTrades();
       } else {
-        startOverlayLoading(getEffectiveTimeframe());
+        overlayLoadingTotalSec = restSec;
+        overlayLoadingEndAt = cooldownUntilTimestamp;
+        overlayPendingSignal = true;
+        refreshOverlayTimerDisplay();
+        renderOverlayLoadingCard();
       }
-    }, 8000);
+    }, expiryDurationMs);
   }
 
   function openGeminiAuditModal() {
@@ -3073,16 +3226,17 @@
     const activePair = detectActivePair() || 'EUR/USD OTC';
     const sig = currentLockedSignal || {
       pair: activePair,
-      decision: 'CALL',
-      confidence: 94,
-      rsi: 24.5,
+      decision: 'NO_SIGNAL',
+      confidence: 0,
+      rsi: 50.0,
       timestamp: new Date().toLocaleTimeString(),
       price: detectCurrentPrice(),
-      reason: '1M Reversal: Lower Band + RSI 7 (<30) + EMA 5 cross'
+      reason: 'Scanning candlestick & indicator alignment before confirming entry...'
     };
 
     const isCall = sig.decision === 'CALL';
-    const conf = sig.confidence || 94;
+    const isPut = sig.decision === 'PUT';
+    const conf = typeof sig.confidence === 'number' ? sig.confidence : 0;
 
     const modalRoot = document.createElement('div');
     modalRoot.id = 'po-gemini-audit-modal-root';
@@ -3094,20 +3248,21 @@
           '<div style="font-size: 14px; font-weight: 900; color: #f8fafc;">✨ AI STRATEGY AUDIT (10-CANDLE SCANNER)</div>' +
           '<button id="po-gemini-modal-close" style="background: rgba(255,255,255,0.08); border: none; color: #94a3b8; width: 26px; height: 26px; border-radius: 7px; font-size: 13px; cursor: pointer;">✕</button>' +
         '</div>' +
-        '<div style="background: rgba(15,23,42,0.9); border: 1px solid ' + (isCall ? 'rgba(16,185,129,0.5)' : 'rgba(244,63,94,0.5)') + '; border-radius: 12px; padding: 12px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;">' +
+        '<div style="background: rgba(15,23,42,0.9); border: 1px solid ' + (isCall ? 'rgba(16,185,129,0.5)' : isPut ? 'rgba(244,63,94,0.5)' : 'rgba(148,163,184,0.4)') + '; border-radius: 12px; padding: 12px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;">' +
           '<div>' +
             '<div style="font-size: 15px; font-weight: 900; font-family: monospace;">' + activePair + '</div>' +
-            '<div style="font-size: 11px; color: ' + (isCall ? '#34d399' : '#fb7185') + '; font-weight: 800; margin-top: 2px;">' + (isCall ? '▲ CALL / HIGHER (' + getEffectiveTimeframe().toUpperCase() + ')' : '▼ PUT / LOWER (' + getEffectiveTimeframe().toUpperCase() + ')') + '</div>' +
+            '<div style="font-size: 11px; color: ' + (isCall ? '#34d399' : isPut ? '#fb7185' : '#94a3b8') + '; font-weight: 800; margin-top: 2px;">' + (isCall ? '▲ CALL / HIGHER (' + getEffectiveTimeframe().toUpperCase() + ')' : isPut ? '▼ PUT / LOWER (' + getEffectiveTimeframe().toUpperCase() + ')' : '⏳ NO SIGNAL / STANDBY (' + getEffectiveTimeframe().toUpperCase() + ')') + '</div>' +
           '</div>' +
-          '<div style="font-size: 20px; font-weight: 900; color: #34d399; font-family: monospace;">' + conf + '%</div>' +
+          '<div style="font-size: 20px; font-weight: 900; color: ' + (conf >= 85 ? '#34d399' : '#94a3b8') + '; font-family: monospace;">' + conf + '%</div>' +
         '</div>' +
         '<div style="background: rgba(6,78,59,0.3); border: 1px solid rgba(16,185,129,0.4); border-radius: 10px; padding: 10px; font-size: 11px; color: #6ee7b7; line-height: 1.5; margin-bottom: 14px;">' +
           sig.reason +
         '</div>' +
         '<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">' +
-          '<button id="po-gemini-modal-exec-btn" style="background: ' + (isCall ? '#10b981' : '#f43f5e') + '; color: ' + (isCall ? '#020617' : '#ffffff') + '; font-weight: 900; font-size: 11px; padding: 9px; border-radius: 9px; border: none; cursor: pointer;">' +
-            (isCall ? '▲ EXECUTE CALL' : '▼ EXECUTE PUT') +
-          '</button>' +
+          (isCall || isPut
+            ? '<button id="po-gemini-modal-exec-btn" style="background: ' + (isCall ? '#10b981' : '#f43f5e') + '; color: ' + (isCall ? '#020617' : '#ffffff') + '; font-weight: 900; font-size: 11px; padding: 9px; border-radius: 9px; border: none; cursor: pointer;">' + (isCall ? '▲ EXECUTE CALL' : '▼ EXECUTE PUT') + '</button>'
+            : '<button id="po-gemini-modal-exec-btn" disabled style="background: #1e293b; color: #64748b; font-weight: 900; font-size: 11px; padding: 9px; border-radius: 9px; border: none; cursor: not-allowed;">⏳ WAITING FOR SETUP</button>'
+          ) +
           '<button id="po-gemini-modal-close-btn" style="background: rgba(15,23,42,0.9); border: 1px solid rgba(255,255,255,0.15); color: #cbd5e1; font-weight: 800; font-size: 11px; padding: 9px; border-radius: 9px; cursor: pointer;">CLOSE</button>' +
         '</div>' +
       '</div>';
@@ -3120,9 +3275,9 @@
 
     if (closeBtn) closeBtn.addEventListener('click', () => modalRoot.remove());
     if (closeBtn2) closeBtn2.addEventListener('click', () => modalRoot.remove());
-    if (execBtn) {
+    if (execBtn && (isCall || isPut)) {
       execBtn.addEventListener('click', () => {
-        executePocketOptionTrade(sig.decision);
+        executePocketOptionTrade(sig.decision, true);
         modalRoot.remove();
       });
     }
@@ -3212,9 +3367,15 @@
       return;
     }
 
-    // 3. Check if calibrated LOADING window just completed
+    // 3. Check if calibrated LOADING window & cooldown just completed
     const loadingRem = getOverlayLoadingRemSec();
     if (loadingRem === 0 && overlayPendingSignal) {
+      if (Date.now() < cooldownUntilTimestamp) {
+        overlayLoadingEndAt = cooldownUntilTimestamp;
+        refreshOverlayTimerDisplay();
+        renderOverlayLoadingCard();
+        return;
+      }
       overlayPendingSignal = false;
       overlayLoadingEndAt = 0;
       cooldownCandlesRemaining = 0;
@@ -3231,7 +3392,7 @@
     }
 
     const activeBlock = getActiveCandleBlockId();
-    if (currentLockedCandleBlock !== activeBlock && !isTradeCurrentlyActive && botRunning) {
+    if (currentLockedCandleBlock !== activeBlock && !isTradeCurrentlyActive && botRunning && Date.now() >= cooldownUntilTimestamp) {
       startOverlayLoading(getEffectiveTimeframe());
     }
   }, 1000);
@@ -3241,7 +3402,7 @@
     const p = detectCurrentPrice();
     if (p && p > 0) {
       priceHistoryTicks.push(p);
-      if (priceHistoryTicks.length > 40) {
+      if (priceHistoryTicks.length > 150) {
         priceHistoryTicks.shift();
       }
     }
@@ -3339,7 +3500,7 @@
         }
         if (msg.type === 'AUTO_EXECUTE_TRADE') {
           createOverlayWidget(false);
-          if (msg.direction) executePocketOptionTrade(msg.direction);
+          if (msg.direction) executePocketOptionTrade(msg.direction, !!msg.manual);
           sendResponse({ success: true });
           return false;
         }

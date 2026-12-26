@@ -64,8 +64,11 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
 
   const isSignalValid = decision !== 'NO_SIGNAL' && confidence >= Math.max(75, settings.minConfidence);
 
-  // Extract or default RSI 7 value
-  const rsiVal = rsi7 || (decision === 'CALL' ? 26.8 : decision === 'PUT' ? 74.2 : 50.0);
+  const rsiLabelName = settings.expiryTime === '5m' ? 'RSI 14' : 'RSI 7';
+  const emaLabelName = settings.expiryTime === '5m' ? 'EMA 10/20/50' : settings.expiryTime === '30s' ? 'EMA 5/13/21' : 'EMA 5/10/21';
+
+  // Extract or default Wilder RSI value cleanly
+  const rsiVal = typeof rsi7 === 'number' ? rsi7 : 50.0;
 
   // Calculate target price if not present
   const isJpy = signal.pair.includes('JPY');
@@ -138,16 +141,26 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
               <span className="text-xs font-black text-cyan-300 flex items-center gap-1">
                 Gemini AI Accuracy Audit:
               </span>
-              <span className="text-[10px] font-mono px-2 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">
-                {confidence >= 85 ? '🟢 96% VERIFIED SAFE' : '🟡 88% VALID SETUP'}
+              <span className={`text-[10px] font-mono px-2 py-0.2 rounded border font-bold ${
+                decision === 'NO_SIGNAL'
+                  ? 'bg-slate-800 text-slate-300 border-slate-700'
+                  : confidence >= 85
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+              }`}>
+                {decision === 'NO_SIGNAL'
+                  ? `⚪ ${confidence}% NO TRADE`
+                  : confidence >= 85
+                    ? `🟢 ${confidence}% VERIFIED SAFE`
+                    : `🟡 ${confidence}% VALID SETUP`}
               </span>
             </div>
             <p className="text-[11px] text-slate-400 line-clamp-1 group-hover:text-slate-200 transition">
               {decision === 'CALL'
-                ? 'Confluence verified: Lower Bollinger extreme rejection + RSI 7 oversold turnaround + EMA 5 cross.'
+                ? `Confluence verified: Lower Bollinger pullback + ${rsiLabelName} (${rsiVal}) + ${emaLabelName} bullish alignment.`
                 : decision === 'PUT'
-                ? 'Confluence verified: Upper Bollinger extreme rejection + RSI 7 overbought turnaround + EMA 5 cross.'
-                : 'Market in low-volatility zone. Confluence threshold waiting for 85+ score.'}
+                ? `Confluence verified: Upper Bollinger rejection + ${rsiLabelName} (${rsiVal}) + ${emaLabelName} bearish alignment.`
+                : reason || `Market in low-confluence or squeeze zone. Waiting for ${settings.minConfidence}+ score.`}
             </p>
           </div>
         </div>
@@ -222,11 +235,11 @@ export const AiDecisionCard: React.FC<AiDecisionCardProps> = ({
               <span className="font-bold text-cyan-300">{scoreBreakdown.bollingerExtreme}/20</span>
             </div>
             <div className="p-1.5 rounded bg-slate-900 border border-slate-800 flex items-center justify-between">
-              <span className="text-slate-400">RSI 7:</span>
+              <span className="text-slate-400">{rsiLabelName}:</span>
               <span className="font-bold text-cyan-300">{scoreBreakdown.rsiReversal}/15</span>
             </div>
             <div className="p-1.5 rounded bg-slate-900 border border-slate-800 flex items-center justify-between">
-              <span className="text-slate-400">EMA 5/10/21:</span>
+              <span className="text-slate-400">{emaLabelName}:</span>
               <span className="font-bold text-cyan-300">{scoreBreakdown.emaAlignment}/20</span>
             </div>
             <div className="p-1.5 rounded bg-slate-900 border border-slate-800 flex items-center justify-between">

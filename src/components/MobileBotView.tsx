@@ -236,26 +236,27 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
   const candlesRef = useRef(candles);
   candlesRef.current = candles;
 
-  // Build creator-safe fallback signal if upstream returns NO_SIGNAL so LOADING never hangs
   const buildFallbackDirectionalSignal = (baseSig: Signal | null, tf: ExpiryTime, pair: string, price: number): Signal => {
-    const cList = candlesRef.current;
-    const lastC = cList && cList.length > 0 ? cList[cList.length - 1] : null;
-    const prevC = cList && cList.length > 1 ? cList[cList.length - 2] : null;
-    const isBull =
-      baseSig?.decision === 'CALL' ||
-      (baseSig?.decision !== 'PUT' &&
-        (lastC && prevC ? lastC.close >= prevC.close : Math.sin(Date.now() / 15000) >= 0));
+    if (baseSig) {
+      return {
+        ...baseSig,
+        pair,
+        suggestedExpiry: tf,
+        price,
+        candleDurationSec: getTimeframeSeconds(tf),
+      };
+    }
     return {
-      id: baseSig?.id || `orb-${Date.now()}`,
+      id: `orb-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString(),
       pair,
-      decision: isBull ? 'CALL' : 'PUT',
-      confidence: baseSig && baseSig.confidence >= 80 ? baseSig.confidence : 93,
-      reason: baseSig?.reason || `${tf} Orbital Vector Aligned`,
-      confluences: baseSig?.confluences || [`${tf} Candle Structure Sync`],
-      riskLevel: 'LOW',
+      decision: 'NO_SIGNAL',
+      confidence: 0,
+      reason: `${tf} Orbital Scanner waiting for multi-indicator confluence...`,
+      confluences: [`${tf} Candle Structure Sync`],
+      riskLevel: 'HIGH',
       suggestedExpiry: tf,
-      trendDirection: isBull ? 'BULLISH' : 'BEARISH',
+      trendDirection: 'NEUTRAL',
       price,
       candleDurationSec: getTimeframeSeconds(tf),
     };
@@ -263,11 +264,7 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
 
   useEffect(() => {
     if (activeSignal) {
-      if (activeSignal.decision !== 'NO_SIGNAL') {
-        setLocalSignal({ ...activeSignal, suggestedExpiry: timeframe });
-      } else {
-        setLocalSignal(buildFallbackDirectionalSignal(activeSignal, timeframe, activePair, currentPrice));
-      }
+      setLocalSignal({ ...activeSignal, suggestedExpiry: timeframe });
     }
   }, [activeSignal, timeframe, activePair]);
 
@@ -296,14 +293,16 @@ export const MobileBotView: React.FC<MobileBotViewProps> = ({
           loadingEndAtRef.current = null;
           setIsScanning(false);
           setLocalSignal((prev) =>
-            prev && prev.decision !== 'NO_SIGNAL'
-              ? { ...prev, suggestedExpiry: timeframe }
-              : buildFallbackDirectionalSignal(
-                  activeSignalRef.current,
-                  timeframe,
-                  activePairRef.current,
-                  currentPriceRef.current
-                )
+            activeSignalRef.current
+              ? { ...activeSignalRef.current, suggestedExpiry: timeframe }
+              : prev
+                ? { ...prev, suggestedExpiry: timeframe }
+                : buildFallbackDirectionalSignal(
+                    null,
+                    timeframe,
+                    activePairRef.current,
+                    currentPriceRef.current
+                  )
           );
         }
       }

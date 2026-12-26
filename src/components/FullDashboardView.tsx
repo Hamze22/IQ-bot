@@ -434,12 +434,30 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
                 </div>
 
                 {/* Decision Header */}
-                <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-xl p-3.5 space-y-1 text-center">
-                  <div className="text-2xl font-black text-emerald-400 tracking-wider">
-                    ▲ CALL
+                <div className={`rounded-xl p-3.5 space-y-1 text-center border ${
+                  activeSignal?.decision === 'CALL'
+                    ? 'bg-emerald-950/40 border-emerald-500/40'
+                    : activeSignal?.decision === 'PUT'
+                      ? 'bg-rose-950/40 border-rose-500/40'
+                      : 'bg-slate-950 border-slate-800'
+                }`}>
+                  <div className={`text-2xl font-black tracking-wider ${
+                    activeSignal?.decision === 'CALL'
+                      ? 'text-emerald-400'
+                      : activeSignal?.decision === 'PUT'
+                        ? 'text-rose-400'
+                        : 'text-slate-400'
+                  }`}>
+                    {activeSignal?.decision === 'CALL' ? '▲ CALL' : activeSignal?.decision === 'PUT' ? '▼ PUT' : '⏳ NO SIGNAL'}
                   </div>
-                  <div className="text-xs font-mono text-emerald-300 font-bold">
-                    CONFIDENCE {activeSignal ? activeSignal.confidence : 92}%
+                  <div className={`text-xs font-mono font-bold ${
+                    activeSignal?.decision === 'CALL'
+                      ? 'text-emerald-300'
+                      : activeSignal?.decision === 'PUT'
+                        ? 'text-rose-300'
+                        : 'text-slate-400'
+                  }`}>
+                    CONFIDENCE {activeSignal ? activeSignal.confidence : 0}%
                   </div>
                 </div>
 
@@ -447,7 +465,7 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
                 <div className="space-y-2 text-xs font-mono bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400">PAIR:</span>
-                    <span className="text-slate-100 font-bold">{activePair}</span>
+                    <span className="text-slate-100 font-bold">{activeSignal?.pair || activePair}</span>
                   </div>
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400">EXPIRY:</span>
@@ -455,7 +473,19 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
                   </div>
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400">TREND:</span>
-                    <span className="text-emerald-400 font-bold">BULLISH ↗</span>
+                    <span className={`font-bold ${
+                      activeSignal?.trendDirection === 'BULLISH'
+                        ? 'text-emerald-400'
+                        : activeSignal?.trendDirection === 'BEARISH'
+                          ? 'text-rose-400'
+                          : 'text-slate-400'
+                    }`}>
+                      {activeSignal?.trendDirection === 'BULLISH'
+                        ? 'BULLISH ↗'
+                        : activeSignal?.trendDirection === 'BEARISH'
+                          ? 'BEARISH ↘'
+                          : 'NEUTRAL —'}
+                    </span>
                   </div>
                 </div>
 
@@ -465,16 +495,18 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
                     REASON FOR SIGNAL
                   </span>
                   <div className="space-y-1.5 text-xs text-slate-300">
-                    {[
-                      'Bullish Order Block Retest',
-                      'Break of Structure (BOS)',
-                      'Fair Value Gap (FVG) Support',
-                      'EMA 50 > EMA 200 Cross',
-                      'Strong Bullish Momentum Wave',
-                      'London Session Active Volume',
-                    ].map((reasonItem, idx) => (
+                    {(activeSignal?.confluences && activeSignal.confluences.length > 0
+                      ? activeSignal.confluences
+                      : [activeSignal?.reason || 'Scanning market confluences (EMA, Wilder RSI, Bollinger, ATR)...']
+                    ).slice(0, 6).map((reasonItem, idx) => (
                       <div key={idx} className="flex items-center gap-2">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${
+                          activeSignal?.decision === 'PUT'
+                            ? 'text-rose-400'
+                            : activeSignal?.decision === 'CALL'
+                              ? 'text-emerald-400'
+                              : 'text-slate-500'
+                        }`} />
                         <span className="truncate">{reasonItem}</span>
                       </div>
                     ))}
@@ -505,8 +537,14 @@ export const FullDashboardView: React.FC<FullDashboardViewProps> = ({
 
               <div className="pt-3 border-t border-slate-800 flex items-center justify-between text-xs font-mono">
                 <span className="text-slate-400">RISK LEVEL:</span>
-                <span className="px-2.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold border border-emerald-500/30">
-                  LOW
+                <span className={`px-2.5 py-0.5 rounded font-bold border ${
+                  activeSignal?.riskLevel === 'LOW'
+                    ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                    : activeSignal?.riskLevel === 'MEDIUM'
+                      ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                      : 'bg-rose-500/20 text-rose-400 border-rose-500/30'
+                }`}>
+                  {activeSignal?.riskLevel || 'MEDIUM'}
                 </span>
               </div>
             </div>

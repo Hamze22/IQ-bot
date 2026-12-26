@@ -181,14 +181,15 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
   // Strict admin check: Only designated admin emails can access admin privileges
   const isAdmin = isAdminEmail(activeUser?.email);
   const isAccountActive = isAdmin || (activeUser && activeUser.status === 'ACTIVE');
-  const confidence = activeSignal ? activeSignal.confidence : 92;
-  const decision = activeSignal ? activeSignal.decision : 'CALL';
+  const confidence = activeSignal ? activeSignal.confidence : 0;
+  const decision = activeSignal ? activeSignal.decision : 'NO_SIGNAL';
   const [activePopupTab, setActivePopupTab] = useState<'Dashboard' | 'Signals' | 'History' | 'Settings' | 'Admin'>('Dashboard');
   const [popupWidth, setPopupWidth] = useState<'sm' | 'md' | 'lg' | 'xl'>('md');
   const [isVerifyModalOpen, setIsVerifyModalOpen] = useState<boolean>(false);
   const [txidInput, setTxidInput] = useState('');
   const [copiedAddress, setCopiedAddress] = useState(false);
   const [cooldownCandlesRemaining, setCooldownCandlesRemaining] = useState<number>(0);
+  const cooldownUntilTsRef = useRef<number>(0);
 
   // If a non-admin is on the Admin tab, redirect them immediately to Dashboard
   useEffect(() => {
@@ -322,8 +323,16 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
   const totalBarSec = getTimeframeSeconds(settings.expiryTime);
   const loadingRange = getLoadingRangeSeconds(settings.expiryTime);
 
-  const startCalibratedLoading = (targetTf: ExpiryTime = settings.expiryTime) => {
-    const dur = pickLoadingDurationSeconds(targetTf);
+  const pickPopupRestSeconds = (tf: ExpiryTime): number => {
+    if (tf === '30s') {
+      return 30 + Math.floor(Math.random() * 31); // 30s - 60s rest gap between 30s trades
+    }
+    if (tf === '1m') return 60;
+    return 120;
+  };
+
+  const startCalibratedLoading = (targetTf: ExpiryTime = settings.expiryTime, overrideSec?: number) => {
+    const dur = overrideSec ?? pickLoadingDurationSeconds(targetTf);
     loadingEndAtRef.current = Date.now() + dur * 1000;
     setLoadingTotalSec(dur);
     setLoadingSecondsLeft(dur);
@@ -337,41 +346,66 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
     const timer = setInterval(() => {
       const rem = getRealtimeCandleSeconds(settings.expiryTime);
       const curBucket = getCurrentCandleId(settings.expiryTime);
+      const nowMs = Date.now();
       setCandleSec(rem);
 
       if (loadingEndAtRef.current !== null) {
-        const remLoad = Math.max(0, Math.ceil((loadingEndAtRef.current - Date.now()) / 1000));
+        const remLoad = Math.max(0, Math.ceil((loadingEndAtRef.current - nowMs) / 1000));
         setLoadingSecondsLeft(remLoad);
         if (remLoad <= 0) {
-          loadingEndAtRef.current = null;
-          setCooldownCandlesRemaining(0);
-          setIsScanning(false);
+          if (nowMs < cooldownUntilTsRef.current) {
+            loadingEndAtRef.current = cooldownUntilTsRef.current;
+            setLoadingSecondsLeft(Math.ceil((cooldownUntilTsRef.current - nowMs) / 1000));
+          } else {
+            loadingEndAtRef.current = null;
+            setCooldownCandlesRemaining(0);
+            setIsScanning(false);
+          }
         }
       }
 
-      // Trigger rollover when active timeframe candle bucket changes (30s, 1m, or 5m)
+      // Close active trade on expiry and start 30s-1m post-trade cooldown
+      const tradeDurMs = getTimeframeSeconds(settings.expiryTime) * 1000;
+      if (activeTrade && nowMs >= activeTrade.startedAt + tradeDurMs) {
+        const restSec = pickPopupRestSeconds(settings.expiryTime);
+        cooldownUntilTsRef.current = nowMs + restSec * 1000;
+        setActiveTrade(null);
+        startCalibratedLoading(settings.expiryTime, restSec);
+        lastBucket = curBucket;
+        return;
+      }
+
+      // Trigger rollover when active timeframe candle bucket changes ONLY if cooldown elapsed & signal is valid
       if (curBucket !== lastBucket) {
         lastBucket = curBucket;
-        if (activeTrade) {
-          setActiveTrade(null);
-          startCalibratedLoading(settings.expiryTime);
-        } else if (loadingEndAtRef.current === null && botStatus === 'RUNNING' && isAccountActive) {
-          const dir = decision || (Math.random() > 0.5 ? 'CALL' : 'PUT');
-          const currentP = activeSignal ? activeSignal.price : 1.08550;
-          const targetP = +(dir === 'CALL' ? currentP + 0.00038 : currentP - 0.00038).toFixed(5);
+        if (
+          !activeTrade &&
+          nowMs >= cooldownUntilTsRef.current &&
+          loadingEndAtRef.current === null &&
+          botStatus === 'RUNNING' &&
+          isAccountActive &&
+          activeSignal &&
+          (activeSignal.decision === 'CALL' || activeSignal.decision === 'PUT') &&
+          activeSignal.confidence >= settings.minConfidence
+        ) {
+          const dir = activeSignal.decision;
+          const currentP = activeSignal.price;
+          const targetP = activeSignal.targetPrice ?? +(dir === 'CALL' ? currentP + 0.00038 : currentP - 0.00038).toFixed(5);
+          const restSec = pickPopupRestSeconds(settings.expiryTime);
+          cooldownUntilTsRef.current = nowMs + tradeDurMs + restSec * 1000;
           setActiveTrade({
             direction: dir,
             entryPrice: currentP,
             targetPrice: targetP,
-            confidence: activeSignal ? activeSignal.confidence : 94,
-            amount: 25,
-            startedAt: Date.now()
+            confidence: activeSignal.confidence,
+            amount: settings.tradeAmount || 25,
+            startedAt: nowMs
           });
         }
       }
     }, 250);
     return () => clearInterval(timer);
-  }, [settings.expiryTime, activeTrade, botStatus, isAccountActive, decision, activeSignal]);
+  }, [settings.expiryTime, settings.minConfidence, settings.tradeAmount, activeTrade, botStatus, isAccountActive, activeSignal]);
 
   const handleManualScan = (overrideTf?: ExpiryTime) => {
     const tf = overrideTf || settings.expiryTime;
@@ -388,21 +422,25 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
     if (onManualTrade) {
       onManualTrade(dir);
     }
+    const nowMs = Date.now();
+    const tradeDurMs = getTimeframeSeconds(settings.expiryTime) * 1000;
+    const restSec = pickPopupRestSeconds(settings.expiryTime);
+    cooldownUntilTsRef.current = nowMs + tradeDurMs + restSec * 1000;
+
     const currentP = activeSignal ? activeSignal.price : 1.08550;
     const targetP = +(dir === 'CALL' ? currentP + 0.00038 : currentP - 0.00038).toFixed(5);
-    // Set live active trade - shows actual trade, win rate, and confidence!
     setActiveTrade({
       direction: dir,
       entryPrice: currentP,
       targetPrice: targetP,
-      confidence: activeSignal ? activeSignal.confidence : 94,
-      amount: 25,
-      startedAt: Date.now()
+      confidence: activeSignal && activeSignal.decision === dir ? activeSignal.confidence : settings.minConfidence,
+      amount: settings.tradeAmount || 25,
+      startedAt: nowMs
     });
     loadingEndAtRef.current = null;
     setLoadingSecondsLeft(0);
     setIsScanning(false);
-    setCooldownCandlesRemaining(0); // Reset cooldown while actively in trade
+    setCooldownCandlesRemaining(0);
     playSoundAlert('start');
   };
 
@@ -802,9 +840,11 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                 <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${
                   decision === 'CALL'
                     ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
-                    : 'bg-rose-500/20 text-rose-400 border-rose-500/30'
+                    : decision === 'PUT'
+                      ? 'bg-rose-500/20 text-rose-400 border-rose-500/30'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
                 }`}>
-                  {decision === 'CALL' ? 'STRONG BUY' : 'STRONG SELL'}
+                  {decision === 'CALL' ? 'STRONG BUY' : decision === 'PUT' ? 'STRONG SELL' : 'FILTERING'}
                 </span>
               )}
             </div>
@@ -820,7 +860,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
               strokeWidth={6} 
             />
             <div className="flex-1">
-              <RsiGauge rsiValue={activeTrade ? (activeTrade.direction === 'CALL' ? 64.5 : 34.2) : (decision === 'CALL' ? 62.4 : 38.1)} />
+              <RsiGauge rsiValue={typeof activeSignal?.rsi7 === 'number' ? activeSignal.rsi7 : 50.0} />
             </div>
           </div>
 
@@ -970,11 +1010,15 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
                   <div className="text-sm">
                     <MotionScanningBadge text="SCANNING MARKET" />
                   </div>
-                ) : (
+                ) : decision === 'CALL' || decision === 'PUT' ? (
                   <span className={`text-base font-mono font-black flex items-center gap-2 ${
                     decision === 'CALL' ? 'text-emerald-400' : 'text-rose-400'
                   }`}>
                     {decision === 'CALL' ? '▲ CALL (ACTIVE SIGNAL)' : '▼ PUT (ACTIVE SIGNAL)'}
+                  </span>
+                ) : (
+                  <span className="text-sm font-mono font-black flex items-center gap-2 text-slate-400">
+                    ⏳ NO SIGNAL (FILTERING)
                   </span>
                 )}
               </span>
@@ -1002,7 +1046,18 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
             <span className="flex items-center gap-1">
               {settings.expiryTime} <Info className="w-3 h-3 text-slate-500" />
             </span>
-            <span>Trend: <strong className="text-emerald-400">BULLISH</strong></span>
+            <span>
+              Trend:{' '}
+              <strong className={
+                activeSignal?.trendDirection === 'BEARISH'
+                  ? 'text-rose-400'
+                  : activeSignal?.trendDirection === 'BULLISH'
+                    ? 'text-emerald-400'
+                    : 'text-slate-400'
+              }>
+                {activeSignal?.trendDirection || 'NEUTRAL'}
+              </strong>
+            </span>
           </div>
         </div>
 

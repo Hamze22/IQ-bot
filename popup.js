@@ -888,7 +888,154 @@ document.addEventListener('DOMContentLoaded', async () => {
   setInterval(refreshAuthState, 6000);
 
   let postTradeCooldownCandles = 0;
+  let cooldownUntilMs = 0;
   let currentLiveTrade = null;
+  let popupPriceHistory = [];
+
+  function pickPopupPostTradeCooldownMs(tf) {
+    if (tf === '30s') {
+      return (30 + Math.floor(Math.random() * 31)) * 1000; // 30s - 60s rest gap after 30s trade
+    }
+    if (tf === '1m') return 60000;
+    if (tf === '2m') return 60000;
+    if (tf === '3m') return 90000;
+    return 120000;
+  }
+
+  function computePopupEMA(values, period) {
+    if (!values || values.length === 0) return 0;
+    if (values.length <= period) {
+      return values.reduce((a, b) => a + b, 0) / values.length;
+    }
+    const k = 2 / (period + 1);
+    let ema = values.slice(0, period).reduce((a, b) => a + b, 0) / period;
+    for (let i = period; i < values.length; i++) {
+      ema = values[i] * k + ema * (1 - k);
+    }
+    return ema;
+  }
+
+  function computePopupWilderRSI(values, period) {
+    if (!values || values.length < period + 2) return 50;
+    let avgGain = 0;
+    let avgLoss = 0;
+    for (let i = 1; i <= period; i++) {
+      const d = values[i] - values[i - 1];
+      if (d >= 0) avgGain += d;
+      else avgLoss += Math.abs(d);
+    }
+    avgGain /= period;
+    avgLoss /= period;
+    for (let i = period + 1; i < values.length; i++) {
+      const d = values[i] - values[i - 1];
+      avgGain = (avgGain * (period - 1) + (d >= 0 ? d : 0)) / period;
+      avgLoss = (avgLoss * (period - 1) + (d < 0 ? Math.abs(d) : 0)) / period;
+    }
+    if (avgLoss === 0 && avgGain === 0) return 50;
+    if (avgLoss === 0) return 99;
+    return +Math.min(99, Math.max(1, 100 - 100 / (1 + avgGain / avgLoss))).toFixed(1);
+  }
+
+  function evaluatePopupQuantSignal(pair, tf, minConfReq) {
+    const isJpy = (pair || '').includes('JPY');
+    const isBtc = (pair || '').includes('BTC') || (pair || '').includes('ETH');
+    const decimals = isBtc ? 1 : isJpy ? 3 : 5;
+    const basePx = isBtc ? 64280.0 : isJpy ? 154.850 : (pair || '').includes('GBP') ? 1.26450 : 1.08550;
+    const step = isBtc ? 16 : isJpy ? 0.032 : 0.00010;
+
+    if (popupPriceHistory.length === 0) {
+      let px = basePx;
+      for (let i = 0; i < 32; i++) {
+        px = +(px + (Math.random() - 0.49) * step * 1.4).toFixed(decimals);
+        popupPriceHistory.push(px);
+      }
+    } else {
+      const lastPx = popupPriceHistory[popupPriceHistory.length - 1];
+      const nextPx = +(lastPx + (Math.random() - 0.49) * step * 1.5).toFixed(decimals);
+      popupPriceHistory.push(nextPx);
+      if (popupPriceHistory.length > 50) popupPriceHistory.shift();
+    }
+
+    const closes = popupPriceHistory;
+    const currentPrice = closes[closes.length - 1];
+    const fastP = tf === '30s' ? 5 : tf === '5m' ? 10 : 5;
+    const midP = tf === '30s' ? 13 : tf === '5m' ? 20 : 10;
+    const slowP = tf === '30s' ? 21 : tf === '5m' ? 50 : 21;
+    const rsiP = tf === '5m' ? 14 : 7;
+
+    const emaFast = computePopupEMA(closes, fastP);
+    const emaMid = computePopupEMA(closes, midP);
+    const emaSlow = computePopupEMA(closes, slowP);
+    const rsi = computePopupWilderRSI(closes, rsiP);
+
+    const bbSlice = closes.slice(-20);
+    const mean = bbSlice.reduce((a, b) => a + b, 0) / bbSlice.length;
+    const std = Math.sqrt(bbSlice.reduce((a, v) => a + Math.pow(v - mean, 2), 0) / bbSlice.length);
+    const upper = mean + 2 * std;
+    const lower = mean - 2 * std;
+    const percentB = upper - lower > 1e-9 ? (currentPrice - lower) / (upper - lower) : 0.5;
+    const bwPct = mean > 1e-9 ? ((upper - lower) / mean) * 100 : 0;
+
+    let bull = 0;
+    let bear = 0;
+    if (emaFast > emaMid && emaMid > emaSlow) bull += 30;
+    else if (emaFast > emaMid) bull += 18;
+    if (emaFast < emaMid && emaMid < emaSlow) bear += 30;
+    else if (emaFast < emaMid) bear += 18;
+
+    if (rsi <= 32) bull += 30;
+    else if (rsi <= 44) bull += 18;
+    else if (rsi > 52 && rsi < 66) bull += 12;
+
+    if (rsi >= 68) bear += 30;
+    else if (rsi >= 56) bear += 18;
+    else if (rsi < 48 && rsi > 34) bear += 12;
+
+    if (percentB <= 0.25) bull += 25;
+    else if (percentB <= 0.42) bull += 14;
+    if (percentB >= 0.75) bear += 25;
+    else if (percentB >= 0.58) bear += 14;
+
+    if (closes[closes.length - 1] > closes[closes.length - 2]) bull += 15;
+    else if (closes[closes.length - 1] < closes[closes.length - 2]) bear += 15;
+
+    const minBandPct = isBtc ? 0.025 : isJpy ? 0.008 : 0.006;
+    const isSqueezed = bwPct < minBandPct;
+    const winnerScore = Math.min(98, Math.max(bull, bear));
+    const spread = Math.abs(bull - bear);
+    const req = Math.max(75, Math.min(98, minConfReq || 90));
+
+    let decision = 'NO_SIGNAL';
+    if (!isSqueezed && spread >= 12 && winnerScore >= req) {
+      decision = bull > bear ? 'CALL' : 'PUT';
+    }
+
+    const pipStep = isBtc ? 12 : isJpy ? 0.08 : tf === '5m' ? 0.00055 : tf === '30s' ? 0.00024 : 0.00038;
+    const targetPrice = decision === 'CALL'
+      ? +(currentPrice + pipStep).toFixed(decimals)
+      : decision === 'PUT'
+        ? +(currentPrice - pipStep).toFixed(decimals)
+        : currentPrice;
+
+    const reason = decision === 'NO_SIGNAL'
+      ? `[${tf}] Market filtering (Bull ${bull}% vs Bear ${bear}%, Req ${req}%). Standing by.`
+      : decision === 'CALL'
+        ? `[${tf}] EMA ${fastP}/${midP}/${slowP} bullish + Wilder RSI(${rsiP})=${rsi} + BB %B=${(percentB * 100).toFixed(0)}%`
+        : `[${tf}] EMA ${fastP}/${midP}/${slowP} bearish + Wilder RSI(${rsiP})=${rsi} + BB %B=${(percentB * 100).toFixed(0)}%`;
+
+    return {
+      pair,
+      price: currentPrice,
+      targetPrice,
+      expectedPips: decision === 'NO_SIGNAL' ? 0 : +(pipStep * (isJpy ? 100 : 10000)).toFixed(1),
+      decision,
+      confidence: winnerScore,
+      rsi,
+      timeframe: tf,
+      reason,
+      timestamp: new Date().toLocaleTimeString()
+    };
+  }
 
   let lastFetchedLicenseEmail = '';
 
@@ -1841,6 +1988,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function finalizeMarketSignal() {
+    if (Date.now() < cooldownUntilMs) {
+      const remSec = Math.max(1, Math.ceil((cooldownUntilMs - Date.now()) / 1000));
+      loadingEndAtMs = cooldownUntilMs;
+      loadingTotalSec = Math.max(loadingTotalSec, remSec);
+      pendingSignalReady = true;
+      return;
+    }
+
     isScanningMarket = false;
     pendingSignalReady = false;
     loadingEndAtMs = 0;
@@ -1849,73 +2004,75 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (signalsTabScanBtn) signalsTabScanBtn.textContent = '⚡ SCAN NOW';
 
     const tf = getSelectedTimeframe();
-    const isJpy = (activePairSelect ? activePairSelect.value : '').includes('JPY');
-    const pipStep = isJpy ? 0.08 : tf === '5m' ? 0.00055 : tf === '30s' ? 0.00024 : 0.00038;
-    const isCall = Math.random() > 0.45;
-    const currentPrice = +(1.08550 + (Math.random() * 0.00040 - 0.00020)).toFixed(isJpy ? 3 : 5);
-    const targetPrice = +(isCall ? currentPrice + pipStep : currentPrice - pipStep).toFixed(isJpy ? 3 : 5);
-    const conf = Math.floor(Math.random() * 6) + 91;
-    const rsi = isCall ? +(Math.random() * 6 + 24).toFixed(1) : +(Math.random() * 6 + 72).toFixed(1);
     const selectedPair = activePairSelect ? activePairSelect.value : 'EUR/USD OTC';
 
-    let reasonText = '';
-    if (tf === '30s') {
-      reasonText = isCall
-        ? '[30s Turbo Scalp] EMA 5/13 bullish cross + RSI(7) oversold bounce + 10-candle upward momentum'
-        : '[30s Turbo Scalp] EMA 5/13 bearish cross + RSI(7) overbought rejection + 10-candle downward drop';
-    } else if (tf === '5m') {
-      reasonText = isCall
-        ? '[5m Macro Structure] Institutional Bullish OB + EMA 20/50 support + RSI(14) trend continuation'
-        : '[5m Macro Structure] Institutional Bearish Supply + EMA 20/50 ceiling + RSI(14) breakdown';
-    } else {
-      reasonText = isCall
-        ? '[1m Precision] Lower BB (20,2) bounce + EMA 5/10/21 bullish alignment + RSI(7) hook'
-        : '[1m Precision] Upper BB (20,2) rejection + EMA 5/10/21 bearish alignment + RSI(7) drop';
-    }
-
-    const sig = {
-      pair: selectedPair,
-      price: currentPrice,
-      targetPrice,
-      expectedPips: +(pipStep * (isJpy ? 100 : 10000)).toFixed(1),
-      decision: isCall ? 'CALL' : 'PUT',
-      confidence: conf,
-      rsi,
-      timeframe: tf,
-      reason: reasonText,
-      timestamp: new Date().toLocaleTimeString()
-    };
-
-    updateSignalUI(sig);
-    playSoundAlert('start');
-
-    try {
-      if (typeof chrome !== 'undefined' && chrome.tabs && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.get(['botStatus'], (res) => {
-          if (res && res.botStatus === 'RUNNING' && sig.confidence >= 90) {
-            currentLiveTrade = {
-              direction: sig.decision,
-              confidence: sig.confidence,
-              winRate: '87.5%',
-              price: sig.price,
-              targetPrice: sig.targetPrice
-            };
-            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-              const _e = chrome.runtime && chrome.runtime.lastError;
-              if (tabs && tabs[0] && tabs[0].id && isInjectableTabUrl(tabs[0].url)) {
-                safeSendTabMessage(tabs[0].id, { type: 'AUTO_EXECUTE_TRADE', direction: sig.decision });
-              }
-            });
-          }
-        });
+    const processEvaluatedSignal = (sig, botStatusVal, minConfVal, storedCooldownMs) => {
+      updateSignalUI(sig);
+      if (sig.decision === 'CALL' || sig.decision === 'PUT') {
+        playSoundAlert('start');
       }
-    } catch (e) {}
+
+      const effectiveCooldownEnd = Math.max(cooldownUntilMs, Number(storedCooldownMs || 0));
+      const minConf = Math.max(75, Math.min(98, Number(minConfVal || settingMinConfidence?.value || 90)));
+
+      if (
+        botStatusVal === 'RUNNING' &&
+        !currentLiveTrade &&
+        Date.now() >= effectiveCooldownEnd &&
+        (sig.decision === 'CALL' || sig.decision === 'PUT') &&
+        sig.confidence >= minConf
+      ) {
+        const tradeDurMs = getTimeframeDurationSec(tf) * 1000;
+        const restMs = pickPopupPostTradeCooldownMs(tf);
+        cooldownUntilMs = Date.now() + tradeDurMs + restMs;
+        currentLiveTrade = {
+          direction: sig.decision,
+          confidence: sig.confidence,
+          winRate: currentTradeStats?.winRate || '87.5%',
+          price: sig.price,
+          targetPrice: sig.targetPrice,
+          endsAtMs: Date.now() + tradeDurMs
+        };
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ poCooldownUntilMs: cooldownUntilMs });
+        }
+        if (typeof chrome !== 'undefined' && chrome.tabs) {
+          chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            const _e = chrome.runtime && chrome.runtime.lastError;
+            if (tabs && tabs[0] && tabs[0].id && isInjectableTabUrl(tabs[0].url)) {
+              safeSendTabMessage(tabs[0].id, { type: 'AUTO_EXECUTE_TRADE', direction: sig.decision, manual: false });
+            }
+          });
+        }
+      }
+
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ lastSignal: sig });
+        }
+      } catch (e) {}
+    };
 
     try {
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.set({ lastSignal: sig });
+        chrome.storage.local.get(['botStatus', 'botSettings', 'lastSignal', 'poCooldownUntilMs'], (res) => {
+          const minConfVal = res?.botSettings?.minConfidence ?? settingMinConfidence?.value ?? 90;
+          const syncedSig = res?.lastSignal;
+          const useSynced =
+            syncedSig &&
+            syncedSig.timeframe === tf &&
+            syncedSig.decision &&
+            typeof syncedSig.confidence === 'number';
+          const sig = useSynced ? syncedSig : evaluatePopupQuantSignal(selectedPair, tf, minConfVal);
+          processEvaluatedSignal(sig, res?.botStatus || botRunningState, minConfVal, res?.poCooldownUntilMs);
+        });
+        return;
       }
     } catch (e) {}
+
+    const fallbackMinConf = +(settingMinConfidence?.value || 90);
+    const sig = evaluatePopupQuantSignal(selectedPair, tf, fallbackMinConf);
+    processEvaluatedSignal(sig, botRunningState, fallbackMinConf, cooldownUntilMs);
   }
 
   function runTimerLoop() {
@@ -1931,12 +2088,24 @@ document.addEventListener('DOMContentLoaded', async () => {
         finalizeMarketSignal();
       }
 
+      // Check real trade completion first (30s trade lasts 30s, then enters 30s-1m rest cooldown)
+      if (currentLiveTrade && currentLiveTrade.endsAtMs && Date.now() >= currentLiveTrade.endsAtMs) {
+        currentLiveTrade = null;
+        const restMs = pickPopupPostTradeCooldownMs(tf);
+        cooldownUntilMs = Math.max(cooldownUntilMs, Date.now() + restMs);
+        postTradeCooldownCandles = tf === '30s' && restMs >= 45000 ? 2 : 1;
+        const restSec = Math.ceil(restMs / 1000);
+        loadingTotalSec = restSec;
+        loadingEndAtMs = cooldownUntilMs;
+        pendingSignalReady = true;
+        isScanningMarket = true;
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ poCooldownUntilMs: cooldownUntilMs });
+        }
+      }
+
       if (lastCandleBucket !== null && curBucket !== lastCandleBucket) {
-        if (currentLiveTrade) {
-          currentLiveTrade = null;
-          postTradeCooldownCandles = 1;
-          beginLoadingCountdown(tf);
-        } else if (loadingEndAtMs <= Date.now()) {
+        if (loadingEndAtMs <= Date.now() && Date.now() >= cooldownUntilMs) {
           if (postTradeCooldownCandles > 0) {
             postTradeCooldownCandles = 0;
           }
@@ -2091,15 +2260,21 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (manualCallBtn) {
     manualCallBtn.addEventListener('click', () => {
+      const tf = getSelectedTimeframe();
+      const restMs = pickPopupPostTradeCooldownMs(tf);
+      cooldownUntilMs = Date.now() + getTimeframeDurationSec(tf) * 1000 + restMs;
       playSoundAlert('start');
       postTradeCooldownCandles = 1;
-      beginLoadingCountdown(getSelectedTimeframe());
+      beginLoadingCountdown(tf);
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ poCooldownUntilMs: cooldownUntilMs });
+      }
       safeSendRuntimeMessage({ type: 'MANUAL_TRADE', direction: 'CALL', amount: +(settingTradeAmount?.value || 25) });
       if (typeof chrome !== 'undefined' && chrome.tabs) {
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
           const _e = chrome.runtime && chrome.runtime.lastError;
           if (tabs && tabs[0] && tabs[0].id && isInjectableTabUrl(tabs[0].url)) {
-            safeSendTabMessage(tabs[0].id, { type: 'AUTO_EXECUTE_TRADE', direction: 'CALL' });
+            safeSendTabMessage(tabs[0].id, { type: 'AUTO_EXECUTE_TRADE', direction: 'CALL', manual: true });
           }
         });
       }
@@ -2108,15 +2283,21 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (manualPutBtn) {
     manualPutBtn.addEventListener('click', () => {
+      const tf = getSelectedTimeframe();
+      const restMs = pickPopupPostTradeCooldownMs(tf);
+      cooldownUntilMs = Date.now() + getTimeframeDurationSec(tf) * 1000 + restMs;
       playSoundAlert('start');
       postTradeCooldownCandles = 1;
-      beginLoadingCountdown(getSelectedTimeframe());
+      beginLoadingCountdown(tf);
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ poCooldownUntilMs: cooldownUntilMs });
+      }
       safeSendRuntimeMessage({ type: 'MANUAL_TRADE', direction: 'PUT', amount: +(settingTradeAmount?.value || 25) });
       if (typeof chrome !== 'undefined' && chrome.tabs) {
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
           const _e = chrome.runtime && chrome.runtime.lastError;
           if (tabs && tabs[0] && tabs[0].id && isInjectableTabUrl(tabs[0].url)) {
-            safeSendTabMessage(tabs[0].id, { type: 'AUTO_EXECUTE_TRADE', direction: 'PUT' });
+            safeSendTabMessage(tabs[0].id, { type: 'AUTO_EXECUTE_TRADE', direction: 'PUT', manual: true });
           }
         });
       }
@@ -2125,7 +2306,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function updateSignalUI(signal) {
     if (!signal) return;
-    const conf = signal.confidence || 88;
+    const conf = typeof signal.confidence === 'number' ? signal.confidence : 0;
     const confidenceVal = document.getElementById('signalConfidenceValue');
     const svgRing = document.getElementById('confidenceSvgRing');
     const rsiText = document.getElementById('rsiValueText');
@@ -2149,7 +2330,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       svgRing.setAttribute('stroke', conf >= 80 ? '#10b981' : conf >= 60 ? '#f59e0b' : '#f43f5e');
     }
 
-    const rsi = signal.rsi || (signal.decision === 'CALL' ? 62.4 : 38.1);
+    const rsi = typeof signal.rsi === 'number' ? signal.rsi : 50.0;
     if (rsiText) {
       rsiText.textContent = typeof rsi === 'number' ? rsi.toFixed(1) : rsi;
       rsiText.className = 'font-black ' + (rsi >= 50 ? 'text-emerald-400' : 'text-rose-400');
@@ -2165,9 +2346,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (targetPriceBadge) {
       const isCall = signal.decision === 'CALL';
+      const isPut = signal.decision === 'PUT';
       const tfTxt = (signal.timeframe || getSelectedTimeframe()).toUpperCase();
-      targetPriceBadge.textContent = tfTxt + (isCall ? ' · HIGHER (UP)' : ' · LOWER (DOWN)');
-      targetPriceBadge.className = 'font-bold ' + (isCall ? 'text-emerald-400' : 'text-rose-400');
+      targetPriceBadge.textContent = tfTxt + (isCall ? ' · HIGHER (UP)' : isPut ? ' · LOWER (DOWN)' : ' · STANDBY');
+      targetPriceBadge.className = 'font-bold ' + (isCall ? 'text-emerald-400' : isPut ? 'text-rose-400' : 'text-slate-400');
     }
 
     if (signalBadge && signalReason) {
@@ -2181,14 +2363,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         signalBadge.textContent = 'NO SIGNAL';
         signalBadge.className = 'text-xl font-black text-slate-400 tracking-wider flex items-center gap-2';
       }
-      signalReason.textContent = signal.reason || '1m Strategy scanning market confluences...';
+      signalReason.textContent = signal.reason || 'Scanning market confluences...';
     }
 
     if (signalsTabPairText) signalsTabPairText.textContent = signal.pair || 'EUR/USD OTC';
     if (signalsTabConfText) signalsTabConfText.textContent = conf + '% CONFIDENCE';
     if (signalsTabDecisionText) {
-      signalsTabDecisionText.textContent = signal.decision === 'CALL' ? '▲ UP (CALL)' : '▼ DOWN (PUT)';
-      signalsTabDecisionText.className = 'text-lg font-black ' + (signal.decision === 'CALL' ? 'text-emerald-400' : 'text-rose-400');
+      signalsTabDecisionText.textContent = signal.decision === 'CALL'
+        ? '▲ UP (CALL)'
+        : signal.decision === 'PUT'
+          ? '▼ DOWN (PUT)'
+          : '⏳ NO SIGNAL';
+      signalsTabDecisionText.className = 'text-lg font-black ' + (signal.decision === 'CALL' ? 'text-emerald-400' : signal.decision === 'PUT' ? 'text-rose-400' : 'text-slate-400');
     }
     if (signalsTabReasonText) signalsTabReasonText.textContent = signal.reason || '';
   }

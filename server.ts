@@ -1241,46 +1241,134 @@ function getTimeframeStrategySpec(tfRaw: string): TimeframeSpec {
   };
 }
 
-function calcEMA(values: number[], period: number): number {
-  if (!values || values.length === 0) return 0;
-  const k = 2 / (period + 1);
-  let ema = values[0];
-  for (let i = 1; i < values.length; i++) {
-    ema = values[i] * k + ema * (1 - k);
+function calcEMASeries(values: number[], period: number): number[] {
+  if (!values || values.length === 0) return [];
+  const p = Math.max(1, period);
+  const k = 2 / (p + 1);
+  const series: number[] = [];
+  if (values.length >= p) {
+    const smaSeed = values.slice(0, p).reduce((a, b) => a + b, 0) / p;
+    for (let i = 0; i < p - 1; i++) {
+      series.push(values[i]);
+    }
+    let ema = smaSeed;
+    series.push(ema);
+    for (let i = p; i < values.length; i++) {
+      ema = values[i] * k + ema * (1 - k);
+      series.push(ema);
+    }
+  } else {
+    let ema = values[0];
+    series.push(ema);
+    for (let i = 1; i < values.length; i++) {
+      ema = values[i] * k + ema * (1 - k);
+      series.push(ema);
+    }
   }
-  return ema;
+  return series;
 }
 
+function calcEMA(values: number[], period: number): number {
+  const s = calcEMASeries(values, period);
+  return s.length > 0 ? s[s.length - 1] : 0;
+}
+
+// Wilder's Smoothed RSI
 function calcRSI(closes: number[], period: number): number {
   if (!closes || closes.length < 3) return 50;
-  const slice = closes.slice(-(period + 1));
-  let gains = 0;
-  let losses = 0;
-  for (let i = 1; i < slice.length; i++) {
-    const diff = slice[i] - slice[i - 1];
-    if (diff >= 0) gains += diff;
-    else losses += Math.abs(diff);
+  const p = Math.max(2, period);
+  const diffs: number[] = [];
+  for (let i = 1; i < closes.length; i++) {
+    diffs.push(closes[i] - closes[i - 1]);
   }
-  const n = Math.max(1, slice.length - 1);
-  const avgGain = gains / n;
-  const avgLoss = losses / n;
-  if (avgLoss === 0) return avgGain === 0 ? 50 : 79.5;
+  const seedLen = Math.min(p, diffs.length);
+  let avgGain = 0;
+  let avgLoss = 0;
+  for (let i = 0; i < seedLen; i++) {
+    if (diffs[i] >= 0) avgGain += diffs[i];
+    else avgLoss += Math.abs(diffs[i]);
+  }
+  avgGain /= seedLen;
+  avgLoss /= seedLen;
+
+  for (let i = seedLen; i < diffs.length; i++) {
+    const gain = diffs[i] >= 0 ? diffs[i] : 0;
+    const loss = diffs[i] < 0 ? Math.abs(diffs[i]) : 0;
+    avgGain = (avgGain * (p - 1) + gain) / p;
+    avgLoss = (avgLoss * (p - 1) + loss) / p;
+  }
+
+  if (avgGain === 0 && avgLoss === 0) return 50;
+  if (avgLoss === 0) return 92.5;
+  if (avgGain === 0) return 7.5;
   const rs = avgGain / avgLoss;
-  return +(100 - 100 / (1 + rs)).toFixed(1);
+  return +Math.min(99, Math.max(1, 100 - 100 / (1 + rs))).toFixed(1);
 }
 
 function calcBollinger(closes: number[], period: number, stdDevMult: number) {
   const slice = closes.slice(-Math.min(closes.length, period));
   if (slice.length === 0) {
-    return { middle: 0, upper: 0, lower: 0, bandwidthPct: 0 };
+    return { middle: 0, upper: 0, lower: 0, bandwidthPct: 0, percentB: 0.5 };
   }
   const mean = slice.reduce((a, b) => a + b, 0) / slice.length;
   const variance = slice.reduce((sum, v) => sum + Math.pow(v - mean, 2), 0) / slice.length;
   const sd = Math.sqrt(variance);
   const upper = mean + sd * stdDevMult;
   const lower = mean - sd * stdDevMult;
-  const bandwidthPct = mean > 0 ? ((upper - lower) / mean) * 100 : 0;
-  return { middle: mean, upper, lower, bandwidthPct };
+  const last = slice[slice.length - 1];
+  const bandWidth = upper - lower;
+  const bandwidthPct = mean > 0 ? (bandWidth / mean) * 100 : 0;
+  const percentB = bandWidth > 1e-9 ? (last - lower) / bandWidth : 0.5;
+  return { middle: mean, upper, lower, bandwidthPct, percentB };
+}
+
+function calcATR(candles: any[], period: number = 10, minFloor: number = 1e-6): number {
+  if (!candles || candles.length === 0) return minFloor;
+  const trs: number[] = [];
+  for (let i = 0; i < candles.length; i++) {
+    const h = Number(candles[i].high ?? candles[i].close ?? 0);
+    const l = Number(candles[i].low ?? candles[i].close ?? 0);
+    const prevC = i > 0 ? Number(candles[i - 1].close ?? h) : Number(candles[i].open ?? h);
+    const tr = Math.max(h - l, Math.abs(h - prevC), Math.abs(l - prevC));
+    trs.push(Math.max(minFloor * 0.05, tr));
+  }
+  const slice = trs.slice(-Math.min(trs.length, period));
+  return slice.reduce((a, b) => a + b, 0) / Math.max(1, slice.length);
+}
+
+function calcMACD(closes: number[], fast: number = 8, slow: number = 17, signalPeriod: number = 5) {
+  if (!closes || closes.length < 4) {
+    return { macd: 0, signal: 0, hist: 0, prevHist: 0 };
+  }
+  const fastSeries = calcEMASeries(closes, fast);
+  const slowSeries = calcEMASeries(closes, slow);
+  const macdSeries = closes.map((_, i) => (fastSeries[i] ?? 0) - (slowSeries[i] ?? 0));
+  const sigSeries = calcEMASeries(macdSeries, signalPeriod);
+  const n = macdSeries.length - 1;
+  const hist = (macdSeries[n] ?? 0) - (sigSeries[n] ?? 0);
+  const prevHist = n > 0 ? (macdSeries[n - 1] ?? 0) - (sigSeries[n - 1] ?? 0) : hist;
+  return {
+    macd: macdSeries[n] ?? 0,
+    signal: sigSeries[n] ?? 0,
+    hist,
+    prevHist,
+  };
+}
+
+function calcStochasticK(candles: any[], period: number = 7): { k: number; prevK: number } {
+  const computeAt = (slice: any[]) => {
+    if (slice.length === 0) return 50;
+    const highs = slice.map((c: any) => Number(c.high ?? c.close ?? 0));
+    const lows = slice.map((c: any) => Number(c.low ?? c.close ?? 0));
+    const hh = Math.max(...highs);
+    const ll = Math.min(...lows);
+    const lastClose = Number(slice[slice.length - 1].close ?? 0);
+    if (hh - ll < 1e-9) return 50;
+    return Math.min(100, Math.max(0, ((lastClose - ll) / (hh - ll)) * 100));
+  };
+  const k = computeAt(candles.slice(-period));
+  const prevK = candles.length > 2 ? computeAt(candles.slice(-(period + 1), -1)) : k;
+  return { k: +k.toFixed(1), prevK: +prevK.toFixed(1) };
 }
 
 // AI Signal Generation Endpoint
@@ -1308,6 +1396,11 @@ app.post("/api/ai-signal", async (req, res) => {
     return res.json(quantPreview);
   }
 
+  // If quantitative safety filters rejected setup (flat squeeze, spike exhaustion, or severe conflict), block immediately
+  if (quantPreview.confidence < 70) {
+    return res.json(quantPreview);
+  }
+
   try {
     const ai = getGenAI();
 
@@ -1321,14 +1414,14 @@ app.post("/api/ai-signal", async (req, res) => {
 Analyze the following ${validTf.toUpperCase()} market context for ${pair} (${validTf.toUpperCase()} Chart, ${spec.expiryLabel}):
 - Current Price: ${currentPrice}
 - Recent 10 Candles: ${JSON.stringify(recentCandles.slice(-10))}
-- Live Pre-Computed Quantitative Snapshot: ${JSON.stringify(quantPreview.keyLevels)} (Baseline Score: ${quantPreview.confidence}/100, Regime: ${quantPreview.trendDirection})
+- Live Pre-Computed Quantitative Snapshot: ${JSON.stringify(quantPreview.keyLevels)} (Baseline Score: ${quantPreview.confidence}/100, Quantitative Decision: ${quantPreview.decision}, Regime: ${quantPreview.trendDirection})
 
 - Dedicated ${validTf.toUpperCase()} Strategy Indicators & Rules:
   1. Bollinger Bands (${spec.bbPeriod}, ${spec.bbStdDev}): Outer band extreme touch/pierce or pullback rejection.
-  2. RSI(${spec.rsiPeriod}): Oversold (< ${spec.rsiOversold}) curling upward for CALL, Overbought (> ${spec.rsiOverbought}) curling downward for PUT, or trend pullback continuation.
-  3. EMA Alignment: EMA ${spec.emaFastPeriod} / EMA ${spec.emaMidPeriod} / EMA ${spec.emaSlowPeriod}.
-  4. Support & Resistance / Institutional Order Blocks & Liquidity Sweeps.
-  5. Candle Confirmation: Pinbar rejection wick, engulfing candle, or solid momentum close.
+  2. RSI(${spec.rsiPeriod}): Oversold (< ${spec.rsiOversold}) curling upward for CALL, Overbought (> ${spec.rsiOverbought}) curling downward for PUT, or healthy trend pullback continuation (avoid buying RSI>74 or selling RSI<26).
+  3. EMA Alignment: EMA ${spec.emaFastPeriod} / EMA ${spec.emaMidPeriod} / EMA ${spec.emaSlowPeriod} + MACD Momentum.
+  4. Support & Resistance / Swing Pivots & Liquidity Sweeps.
+  5. Candle Confirmation: Pinbar rejection wick, engulfing candle, or solid directional close.
   6. Volatility & Exhaustion Filter: ${spec.timingRule}
 
 - 100-Point Confluence Scoring Rules:
@@ -1344,7 +1437,7 @@ Analyze the following ${validTf.toUpperCase()} market context for ${pair} (${val
 - Signal Thresholds:
   * 85 - 100 pts -> STRONG SETUP (CALL / PUT)
   * 75 - 84 pts -> VALID SETUP (CALL / PUT)
-  * Below 75 pts or flat/squeezed market -> NO_SIGNAL (NO TRADE)
+  * Below 75 pts or flat/squeezed/spike market -> NO_SIGNAL (NO TRADE)
 
 Return a valid JSON object strictly adhering to this schema without markdown code blocks:
 {
@@ -1378,7 +1471,7 @@ Return a valid JSON object strictly adhering to this schema without markdown cod
 
 Important Rules:
 1. If total technical confluence score is less than 75 or less than ${minConfidence}%, return decision "NO_SIGNAL".
-2. Prioritize quality trend-aligned ${validTf.toUpperCase()} setups over trade frequency.`;
+2. Prioritize quality trend-aligned ${validTf.toUpperCase()} setups over trade frequency; reject choppy/conflicting candles.`;
 
     const response = await ai.models.generateContent({
       model: "gemini-3.8-flash",
@@ -1391,6 +1484,13 @@ Important Rules:
     const jsonText = response.text || "{}";
     const parsedSignal = JSON.parse(jsonText);
     parsedSignal.suggestedExpiry = validTf;
+
+    // Enforce strict minConfidence gate even on LLM responses
+    const reqMin = Math.min(98, Math.max(70, Number(minConfidence) || 85));
+    if (typeof parsedSignal.confidence !== "number" || parsedSignal.confidence < reqMin) {
+      parsedSignal.decision = "NO_SIGNAL";
+      parsedSignal.setupLevel = "NO TRADE";
+    }
 
     // Cache successful signal per pair + timeframe
     cachedSignals[cacheKey] = { signal: parsedSignal, timestamp: now };
@@ -1431,9 +1531,10 @@ app.post("/api/gemini/verify-decision", async (req, res) => {
 
   const validTf = String(timeframe || signal.suggestedExpiry || "1m").toLowerCase();
   const spec = getTimeframeStrategySpec(validTf);
-  const decision = signal.decision || "CALL";
-  const confidence = signal.confidence || 90;
-  const rsiVal = signal.rsi7 || 30;
+  const quantAudit = generateRuleBasedSignal(pair, currentPrice, recentCandles, 75, validTf);
+  const decision = signal.decision || quantAudit.decision || "NO_SIGNAL";
+  const confidence = typeof signal.confidence === "number" ? signal.confidence : quantAudit.confidence;
+  const rsiVal = quantAudit.keyLevels?.rsi7 ?? signal.rsi7 ?? 50;
 
   try {
     const ai = getGenAI();
@@ -1445,16 +1546,16 @@ Perform a strict strategy audit and verify the accuracy of the following ${valid
 - Timeframe: ${validTf.toUpperCase()} (${spec.expiryLabel})
 - Current Live Price: ${currentPrice}
 - Signal Decision to Verify: ${decision}
-- Algorithm Confidence Score: ${confidence} / 100
-- Setup Level: ${signal.setupLevel || "STRONG SETUP"}
+- Algorithm Confidence Score: ${confidence} / 100 (Quantitative Check: ${quantAudit.decision} @ ${quantAudit.confidence}/100)
+- Setup Level: ${signal.setupLevel || quantAudit.setupLevel}
 - RSI(${spec.rsiPeriod}): ${rsiVal}
-- Indicators: Bollinger Bands (${spec.bbPeriod}, ${spec.bbStdDev}), EMA ${spec.emaFastPeriod}/${spec.emaMidPeriod}/${spec.emaSlowPeriod}, S/R, Rejection Candlesticks, Volume 10.
+- Key Quantitative Levels: ${JSON.stringify(quantAudit.keyLevels)}
 - Strategy Filter Flags: ${JSON.stringify(strategyFlags)}
-- Recent Candlestick History: ${JSON.stringify(recentCandles.slice(-6))}
+- Recent Candlestick History: ${JSON.stringify(recentCandles.slice(-8))}
 
 Your task:
 1. Verify if this ${decision} setup obeys the ${validTf.toUpperCase()} strategy rules (${spec.timingRule}).
-2. Check for false breakout traps, Bollinger squeezes, or conflicting indicators.
+2. Check for false breakout traps, Bollinger squeezes, spike exhaustion, or conflicting indicators.
 3. Compute an independent Gemini AI Accuracy Confidence (0-100%).
 4. Provide a clear verdict ("VERIFIED_SAFE", "CAUTION_HIGH_RISK", or "REJECTED_LOW_CONFLUENCE").
 5. Provide specific execution timing guidance for ${spec.expiryLabel}.
@@ -1463,7 +1564,7 @@ Return a valid JSON object strictly matching this schema without markdown format
 {
   "verified": boolean,
   "verdict": "VERIFIED_SAFE" | "CAUTION_HIGH_RISK" | "REJECTED_LOW_CONFLUENCE",
-  "accuracyConfidence": number (between 70 and 99),
+  "accuracyConfidence": number (between 40 and 99),
   "setupAssessment": "Precise 2-3 sentence strategic verdict on whether to execute this ${validTf.toUpperCase()} trade.",
   "strategyConfluenceAudit": {
     "bollingerStatus": "string assessing outer band touch/pierce",
@@ -1492,40 +1593,61 @@ Return a valid JSON object strictly matching this schema without markdown format
       return res.json(parsed);
     }
   } catch (err) {
-    console.log("Gemini verification endpoint using fallback auditor:", err);
+    console.log("Gemini verification endpoint using quantitative auditor fallback:", err);
   }
 
+  // Real Quantitative Audit Fallback (no blind VERIFIED_SAFE)
+  const isNoSignal = decision === "NO_SIGNAL";
+  const directionMatchesQuant = !isNoSignal && (quantAudit.decision === "NO_SIGNAL" ? false : quantAudit.decision === decision);
+  const blendedConf = Math.round((confidence + quantAudit.confidence) / 2);
   const isCall = decision === "CALL";
-  const accuracyConfidence = Math.min(98, Math.max(85, Math.floor(confidence * 0.98)));
-  const isStrong = confidence >= 85;
+
+  let verdict: "VERIFIED_SAFE" | "CAUTION_HIGH_RISK" | "REJECTED_LOW_CONFLUENCE" = "REJECTED_LOW_CONFLUENCE";
+  let recommendation: "EXECUTE_CALL" | "EXECUTE_PUT" | "WAIT_NEXT_CANDLE" | "AVOID_TRADE" = "WAIT_NEXT_CANDLE";
+
+  if (!isNoSignal && directionMatchesQuant && blendedConf >= 85) {
+    verdict = "VERIFIED_SAFE";
+    recommendation = isCall ? "EXECUTE_CALL" : "EXECUTE_PUT";
+  } else if (!isNoSignal && blendedConf >= 75 && quantAudit.confidence >= 70) {
+    verdict = "CAUTION_HIGH_RISK";
+    recommendation = directionMatchesQuant ? (isCall ? "EXECUTE_CALL" : "EXECUTE_PUT") : "WAIT_NEXT_CANDLE";
+  } else {
+    verdict = "REJECTED_LOW_CONFLUENCE";
+    recommendation = quantAudit.confidence < 68 ? "AVOID_TRADE" : "WAIT_NEXT_CANDLE";
+  }
+
+  const verified = verdict === "VERIFIED_SAFE";
+  const accuracyConfidence = Math.min(98, Math.max(42, blendedConf));
 
   return res.json({
-    verified: isStrong,
-    verdict: isStrong ? "VERIFIED_SAFE" : confidence >= 75 ? "CAUTION_HIGH_RISK" : "REJECTED_LOW_CONFLUENCE",
+    verified,
+    verdict,
     accuracyConfidence,
-    setupAssessment: isCall
-      ? `AI Audit confirms ${validTf.toUpperCase()} Bullish setup on ${pair} under ${spec.title}. EMA ${spec.emaFastPeriod}/${spec.emaMidPeriod}/${spec.emaSlowPeriod} bullish alignment with RSI(${spec.rsiPeriod}) = ${rsiVal} supporting upward continuation.`
-      : `AI Audit confirms ${validTf.toUpperCase()} Bearish setup on ${pair} under ${spec.title}. EMA ${spec.emaFastPeriod}/${spec.emaMidPeriod}/${spec.emaSlowPeriod} bearish alignment with RSI(${spec.rsiPeriod}) = ${rsiVal} confirming downward pressure.`,
+    setupAssessment: verified
+      ? `Quantitative Audit confirms ${validTf.toUpperCase()} ${decision} setup on ${pair} (${accuracyConfidence}/100). EMA ${spec.emaFastPeriod}/${spec.emaMidPeriod}/${spec.emaSlowPeriod}, Bollinger Bands, and RSI(${spec.rsiPeriod}) = ${rsiVal} are aligned without squeeze or spike exhaustion.`
+      : verdict === "CAUTION_HIGH_RISK"
+      ? `Mixed confluence detected on ${pair} (${validTf.toUpperCase()}): quantitative check scored ${quantAudit.confidence}/100 (${quantAudit.decision}). Wait for stronger candle confirmation before entry.`
+      : `Setup rejected on ${pair} (${validTf.toUpperCase()}): ${quantAudit.reason}`,
     strategyConfluenceAudit: {
-      bollingerStatus: isCall ? `✅ Lower BB (${spec.bbPeriod},${spec.bbStdDev}) support test & rejection.` : `✅ Upper BB (${spec.bbPeriod},${spec.bbStdDev}) ceiling rejection.`,
-      rsiStatus: isCall ? `✅ RSI(${spec.rsiPeriod}) = ${rsiVal} bullish momentum hook.` : `✅ RSI(${spec.rsiPeriod}) = ${rsiVal} bearish turn verified.`,
-      emaAlignmentStatus: isCall ? `✅ EMA ${spec.emaFastPeriod} holding above EMA ${spec.emaMidPeriod}/${spec.emaSlowPeriod}.` : `✅ EMA ${spec.emaFastPeriod} trending below EMA ${spec.emaMidPeriod}/${spec.emaSlowPeriod}.`,
-      srLevelStatus: "✅ Key horizontal S/R & Order Block confluence verified.",
-      candlePatternStatus: isCall ? "✅ Bullish Pin Bar / Solid Close buying pressure." : "✅ Bearish Shooting Star / Solid Close selling pressure.",
-      volumeStatus: "✅ Volume expansion confirming directional flow.",
-      volatilityStatus: "✅ Healthy Bollinger bandwidth without flat squeeze.",
+      bollingerStatus: `${quantAudit.scoreBreakdown.bollingerExtreme}/20 — BB(${spec.bbPeriod},${spec.bbStdDev}) [${quantAudit.keyLevels.bollingerLower} .. ${quantAudit.keyLevels.bollingerUpper}]`,
+      rsiStatus: `${quantAudit.scoreBreakdown.rsiReversal}/15 — RSI(${spec.rsiPeriod}) = ${rsiVal}`,
+      emaAlignmentStatus: `${quantAudit.scoreBreakdown.emaAlignment}/20 — EMA ${spec.emaFastPeriod}/${spec.emaMidPeriod}/${spec.emaSlowPeriod} (${quantAudit.trendDirection})`,
+      srLevelStatus: `${quantAudit.scoreBreakdown.supportResistance}/15 — Swing S/R & 10-candle structure check`,
+      candlePatternStatus: `${quantAudit.scoreBreakdown.candleConfirmation}/15 — Rejection wick & body close filter`,
+      volumeStatus: `${quantAudit.scoreBreakdown.volumeFilter}/10 — Volume 10 participation check`,
+      volatilityStatus: `${quantAudit.scoreBreakdown.volatilityFilter}/5 — Squeeze & ATR spike exhaustion guard`,
     },
-    recommendation: isCall ? "EXECUTE_CALL" : "EXECUTE_PUT",
+    recommendation,
     timingGuidance: spec.timingRule,
     keyRisks: [
       spec.timingRule,
-      `Confluence score verified at ${confidence}/100 for ${validTf.toUpperCase()} expiry.`,
+      `Quantitative Confluence Check: ${quantAudit.decision} (${quantAudit.confidence}/100).`,
     ],
     timestamp: new Date().toLocaleTimeString(),
   });
 });
 
-// Real Quantitative Multi-Timeframe Strategy Engine (30s Turbo / 1m Precision / 5m Macro)
+// Hardened Multi-Timeframe Quantitative Strategy Engine (30s Turbo / 1m Precision / 5m Macro)
 function generateRuleBasedSignal(
   pair: string,
   price: number,
@@ -1541,162 +1663,316 @@ function generateRuleBasedSignal(
 
   const hasCandles = Array.isArray(candles) && candles.length >= 6;
   const workingCandles = hasCandles
-    ? candles.slice(-24)
-    : Array.from({ length: 12 }).map((_, i) => ({
-        open: price - (11 - i) * spreadOffset * 0.12,
-        close: price - (10 - i) * spreadOffset * 0.12,
-        high: price + spreadOffset * 0.25,
-        low: price - spreadOffset * 0.25,
-        volume: 65,
+    ? candles.slice(-30).map((c: any) => {
+        const closeVal = Number(c.close ?? price);
+        const openVal = Number(c.open ?? closeVal);
+        const highVal = Number(c.high ?? Math.max(openVal, closeVal));
+        const lowVal = Number(c.low ?? Math.min(openVal, closeVal));
+        return {
+          open: openVal,
+          close: closeVal,
+          high: Math.max(highVal, openVal, closeVal),
+          low: Math.min(lowVal, openVal, closeVal),
+          volume: Number(c.volume ?? 55),
+        };
+      })
+    : Array.from({ length: 12 }).map(() => ({
+        open: price,
+        close: price,
+        high: price + spreadOffset * 0.05,
+        low: price - spreadOffset * 0.05,
+        volume: 50,
       }));
 
-  const closes = workingCandles.map((c: any) => Number(c.close ?? price));
+  const closes = workingCandles.map((c) => c.close);
   const lastCandle = workingCandles[workingCandles.length - 1];
   const prevCandle = workingCandles[Math.max(0, workingCandles.length - 2)];
+  const prev2Candle = workingCandles[Math.max(0, workingCandles.length - 3)];
   const lookback10 = workingCandles.slice(-10);
 
-  // 1. Real Indicators tailored to active timeframe (30s / 1m / 5m)
+  // 1. Core Technical Indicators tailored to timeframe (30s / 1m / 5m)
   const emaFast = calcEMA(closes, spec.emaFastPeriod);
   const emaMid = calcEMA(closes, spec.emaMidPeriod);
   const emaSlow = calcEMA(closes, spec.emaSlowPeriod);
+  const prevCloses = closes.length > 3 ? closes.slice(0, -1) : closes;
+  const prevEmaFast = calcEMA(prevCloses, spec.emaFastPeriod);
+  const emaSlopePositive = emaFast >= prevEmaFast;
+
   const rsiVal = calcRSI(closes, spec.rsiPeriod);
+  const prevRsiVal = closes.length > 4 ? calcRSI(prevCloses, spec.rsiPeriod) : rsiVal;
+  const rsiCurlingUp = rsiVal > prevRsiVal;
+  const rsiCurlingDown = rsiVal < prevRsiVal;
+
   const bb = calcBollinger(closes, spec.bbPeriod, spec.bbStdDev);
+  const atr = calcATR(workingCandles, 10, spreadOffset * 0.15);
+  const macd = calcMACD(closes, spec.id === "30s" ? 5 : 8, spec.id === "30s" ? 13 : 17, 5);
+  const stoch = calcStochasticK(workingCandles, 7);
 
-  // 2. Average True Range & Candle Anatomy (rejection wicks, body strength, spike guard)
-  const ranges = lookback10.map((c: any) => Math.max(spreadOffset * 0.1, Number(c.high ?? c.close) - Number(c.low ?? c.close)));
-  const avgRange = ranges.reduce((a: number, b: number) => a + b, 0) / Math.max(1, ranges.length);
-  const lastRange = ranges[ranges.length - 1] || spreadOffset;
-  const lastOpen = Number(lastCandle.open ?? price);
-  const lastClose = Number(lastCandle.close ?? price);
-  const lastHigh = Number(lastCandle.high ?? Math.max(lastOpen, lastClose));
-  const lastLow = Number(lastCandle.low ?? Math.min(lastOpen, lastClose));
+  // 2. Candle Anatomy & Volatility Guards (closed confirmation + live candle rejection)
+  const lastRange = Math.max(1e-8, lastCandle.high - lastCandle.low);
+  const lastBody = Math.abs(lastCandle.close - lastCandle.open);
+  const lowerWick = Math.min(lastCandle.open, lastCandle.close) - lastCandle.low;
+  const upperWick = lastCandle.high - Math.max(lastCandle.open, lastCandle.close);
+  const lowerWickRatio = lowerWick / lastRange;
+  const upperWickRatio = upperWick / lastRange;
+  const bodyRatio = lastBody / lastRange;
 
-  const lastBody = Math.abs(lastClose - lastOpen);
-  const lowerWick = Math.min(lastOpen, lastClose) - lastLow;
-  const upperWick = lastHigh - Math.max(lastOpen, lastClose);
-  const lowerWickRatio = lowerWick / Math.max(1e-8, lastRange);
-  const upperWickRatio = upperWick / Math.max(1e-8, lastRange);
-  const bodyRatio = lastBody / Math.max(1e-8, lastRange);
+  const prevRange = Math.max(1e-8, prevCandle.high - prevCandle.low);
+  const prevBull = prevCandle.close > prevCandle.open;
+  const prevBear = prevCandle.close < prevCandle.open;
 
-  const bullCount10 = lookback10.filter((c: any) => Number(c.close) >= Number(c.open)).length;
-  const bearCount10 = lookback10.length - bullCount10;
-  const netSlope10 = Number(lookback10[lookback10.length - 1].close) - Number(lookback10[0].open);
+  const bullCount10 = lookback10.filter((c) => c.close > c.open).length;
+  const bearCount10 = lookback10.filter((c) => c.close < c.open).length;
+  const netSlope10 = lookback10[lookback10.length - 1].close - lookback10[0].open;
+
+  const priorSwingWindow = workingCandles.slice(-14, -1);
+  const swingHigh = priorSwingWindow.length > 0 ? Math.max(...priorSwingWindow.map((c) => c.high)) : lastCandle.high;
+  const swingLow = priorSwingWindow.length > 0 ? Math.min(...priorSwingWindow.map((c) => c.low)) : lastCandle.low;
+
+  const avgVol = lookback10.reduce((s, c) => s + c.volume, 0) / Math.max(1, lookback10.length);
+  const volRatio = avgVol > 0 ? lastCandle.volume / avgVol : 1;
+
+  // Safety Guards: Flat Squeeze, Abnormal Spike Exhaustion, Missing Candles
+  const minBandwidthThreshold = spec.id === "30s" ? 0.008 : spec.id === "5m" ? 0.018 : 0.012;
+  const isFlatSqueeze =
+    !hasCandles ||
+    (bb.bandwidthPct > 0 && bb.bandwidthPct < minBandwidthThreshold && atr < spreadOffset * 0.2);
+  const isSpikeExhaustion =
+    hasCandles && (lastRange > atr * 2.45 || prevRange > atr * 2.8);
 
   let trendRegime: "STRONG_UPTREND" | "STRONG_DOWNTREND" | "RANGING" = "RANGING";
-  if ((emaFast > emaMid && emaMid >= emaSlow * 0.99995) || bullCount10 >= 6 || netSlope10 > avgRange * 1.4) {
+  if (
+    (emaFast > emaMid && emaMid > emaSlow && emaSlopePositive) ||
+    (bullCount10 >= 6 && netSlope10 > atr * 0.9)
+  ) {
     trendRegime = "STRONG_UPTREND";
-  } else if ((emaFast < emaMid && emaMid <= emaSlow * 1.00005) || bearCount10 >= 6 || netSlope10 < -avgRange * 1.4) {
+  } else if (
+    (emaFast < emaMid && emaMid < emaSlow && !emaSlopePositive) ||
+    (bearCount10 >= 6 && netSlope10 < -atr * 0.9)
+  ) {
     trendRegime = "STRONG_DOWNTREND";
   }
 
-  // 3. Directional Bias & Exhaustion / Counter-Trend Trap Guard
-  let isCall = true;
-  if (trendRegime === "STRONG_UPTREND") {
-    isCall = true;
-  } else if (trendRegime === "STRONG_DOWNTREND") {
-    isCall = false;
-  } else {
-    // Ranging / Mean-Reversion at BB extremes
-    if (price <= bb.lower * 1.0002 || rsiVal <= spec.rsiOversold + 8) {
-      isCall = true;
-    } else if (price >= bb.upper * 0.9998 || rsiVal >= spec.rsiOverbought - 8) {
-      isCall = false;
+  // 3. Evaluate BOTH Directions Independently (Zero Inflation Baseline: earns points from 0)
+  const evaluateDirection = (dir: "CALL" | "PUT") => {
+    const call = dir === "CALL";
+
+    // ① Bollinger Bands Positioning / Extreme / Pullback (Max 20)
+    let bollingerScore = 4;
+    if (call) {
+      if (bb.percentB <= 0.15 || (lastCandle.low <= bb.lower && lastCandle.close >= bb.lower)) {
+        bollingerScore = 20; // Lower outer band bounce
+      } else if (trendRegime === "STRONG_UPTREND" && bb.percentB >= 0.25 && bb.percentB <= 0.65) {
+        bollingerScore = 18; // Trend pullback to mid-band
+      } else if (bb.percentB <= 0.38 || lowerWickRatio >= 0.32) {
+        bollingerScore = 14;
+      } else if (bb.percentB > 0.88) {
+        bollingerScore = 3; // Overextended above upper BB -> dangerous CALL
+      } else {
+        bollingerScore = 8;
+      }
     } else {
-      isCall = lastClose >= lastOpen ? bullCount10 >= bearCount10 : false;
+      if (bb.percentB >= 0.85 || (lastCandle.high >= bb.upper && lastCandle.close <= bb.upper)) {
+        bollingerScore = 20; // Upper outer band rejection
+      } else if (trendRegime === "STRONG_DOWNTREND" && bb.percentB >= 0.35 && bb.percentB <= 0.75) {
+        bollingerScore = 18; // Trend pullback to mid-band
+      } else if (bb.percentB >= 0.62 || upperWickRatio >= 0.32) {
+        bollingerScore = 14;
+      } else if (bb.percentB < 0.12) {
+        bollingerScore = 3; // Overextended below lower BB -> dangerous PUT
+      } else {
+        bollingerScore = 8;
+      }
     }
+
+    // ② RSI & Stochastic Curl Confirmation (Max 15)
+    let rsiScore = 3;
+    if (call) {
+      if (rsiVal <= spec.rsiOversold && (rsiCurlingUp || stoch.k > stoch.prevK)) {
+        rsiScore = 15;
+      } else if (rsiVal <= spec.rsiOversold + 6 && rsiVal < 50) {
+        rsiScore = 13;
+      } else if (trendRegime === "STRONG_UPTREND" && rsiVal >= 45 && rsiVal <= 66 && rsiCurlingUp) {
+        rsiScore = 14;
+      } else if (rsiVal > 73) {
+        rsiScore = 1; // Overbought trap
+      } else if (rsiCurlingUp && rsiVal < 64) {
+        rsiScore = 10;
+      }
+    } else {
+      if (rsiVal >= spec.rsiOverbought && (rsiCurlingDown || stoch.k < stoch.prevK)) {
+        rsiScore = 15;
+      } else if (rsiVal >= spec.rsiOverbought - 6 && rsiVal > 50) {
+        rsiScore = 13;
+      } else if (trendRegime === "STRONG_DOWNTREND" && rsiVal >= 34 && rsiVal <= 55 && rsiCurlingDown) {
+        rsiScore = 14;
+      } else if (rsiVal < 27) {
+        rsiScore = 1; // Oversold trap
+      } else if (rsiCurlingDown && rsiVal > 36) {
+        rsiScore = 10;
+      }
+    }
+
+    // ③ EMA Stack + Slope + MACD Histogram Alignment (Max 20)
+    let emaScore = 4;
+    const macdAlignedBull = macd.hist > 0 && macd.hist >= macd.prevHist;
+    const macdAlignedBear = macd.hist < 0 && macd.hist <= macd.prevHist;
+    if (call) {
+      if (emaFast > emaMid && emaMid > emaSlow && emaSlopePositive) {
+        emaScore = macdAlignedBull ? 20 : 17;
+      } else if (emaFast > emaMid && emaSlopePositive) {
+        emaScore = macdAlignedBull ? 16 : 13;
+      } else if (emaFast > emaMid || macdAlignedBull) {
+        emaScore = 10;
+      } else {
+        emaScore = 4;
+      }
+    } else {
+      if (emaFast < emaMid && emaMid < emaSlow && !emaSlopePositive) {
+        emaScore = macdAlignedBear ? 20 : 17;
+      } else if (emaFast < emaMid && !emaSlopePositive) {
+        emaScore = macdAlignedBear ? 16 : 13;
+      } else if (emaFast < emaMid || macdAlignedBear) {
+        emaScore = 10;
+      } else {
+        emaScore = 4;
+      }
+    }
+
+    // ④ Support/Resistance Swing Proximity + 10-Candle Structural Flow (Max 15)
+    let srScore = 4;
+    const nearSwingSupport = Math.abs(lastCandle.low - swingLow) <= atr * 0.65 || lastCandle.low <= emaSlow;
+    const nearSwingResistance = Math.abs(lastCandle.high - swingHigh) <= atr * 0.65 || lastCandle.high >= emaSlow;
+    if (call) {
+      if ((nearSwingSupport && bullCount10 >= 5) || (trendRegime === "STRONG_UPTREND" && bullCount10 >= 6)) {
+        srScore = 15;
+      } else if (nearSwingSupport || bullCount10 >= 6) {
+        srScore = 12;
+      } else if (bullCount10 >= 5) {
+        srScore = 9;
+      }
+    } else {
+      if ((nearSwingResistance && bearCount10 >= 5) || (trendRegime === "STRONG_DOWNTREND" && bearCount10 >= 6)) {
+        srScore = 15;
+      } else if (nearSwingResistance || bearCount10 >= 6) {
+        srScore = 12;
+      } else if (bearCount10 >= 5) {
+        srScore = 9;
+      }
+    }
+    if (isSpikeExhaustion) srScore = Math.max(2, srScore - 7);
+
+    // ⑤ Closed + Forming Candlestick Confirmation (Pinbar / Engulfing / Strong Body) (Max 15)
+    let candleScore = 3;
+    const bullEngulf = lastCandle.close > prevCandle.high && lastCandle.close > lastCandle.open;
+    const bearEngulf = lastCandle.close < prevCandle.low && lastCandle.close < lastCandle.open;
+    const bullPin = lowerWickRatio >= 0.34 && lastCandle.close >= lastCandle.open;
+    const bearPin = upperWickRatio >= 0.34 && lastCandle.close <= lastCandle.open;
+    const prevBullReversal = prevBull && prev2Candle.close < prev2Candle.open && lastCandle.close >= prevCandle.close;
+    const prevBearReversal = prevBear && prev2Candle.close > prev2Candle.open && lastCandle.close <= prevCandle.close;
+
+    if (call) {
+      if (bullEngulf || (bullPin && bodyRatio >= 0.25)) candleScore = 15;
+      else if (lastCandle.close > lastCandle.open && (bodyRatio >= 0.45 || prevBullReversal)) candleScore = 13;
+      else if (lastCandle.close > lastCandle.open || lowerWickRatio >= 0.28) candleScore = 9;
+    } else {
+      if (bearEngulf || (bearPin && bodyRatio >= 0.25)) candleScore = 15;
+      else if (lastCandle.close < lastCandle.open && (bodyRatio >= 0.45 || prevBearReversal)) candleScore = 13;
+      else if (lastCandle.close < lastCandle.open || upperWickRatio >= 0.28) candleScore = 9;
+    }
+
+    // ⑥ Volume 10 Filter (Max 10)
+    const volumeScore = volRatio >= 1.1 ? 10 : volRatio >= 0.9 ? 8 : volRatio >= 0.7 ? 5 : 3;
+
+    // ⑦ Volatility & Exhaustion Filter (Max 5)
+    const volatilityScore = isFlatSqueeze ? 0 : isSpikeExhaustion ? 1 : 5;
+
+    const totalScore = Math.min(
+      100,
+      bollingerScore + rsiScore + emaScore + srScore + candleScore + volumeScore + volatilityScore
+    );
+
+    return {
+      bollingerScore,
+      rsiScore,
+      emaScore,
+      srScore,
+      candleScore,
+      volumeScore,
+      volatilityScore,
+      totalScore,
+    };
+  };
+
+  const bullEval = evaluateDirection("CALL");
+  const bearEval = evaluateDirection("PUT");
+  const isCall = bullEval.totalScore >= bearEval.totalScore;
+  const chosen = isCall ? bullEval : bearEval;
+  const scoreSpread = Math.abs(bullEval.totalScore - bearEval.totalScore);
+
+  // Penalize ambiguous / choppy setups where both CALL & PUT score similarly
+  let effectiveScore = chosen.totalScore;
+  if (isFlatSqueeze) {
+    effectiveScore = Math.min(effectiveScore, 52);
+  } else if (isSpikeExhaustion) {
+    effectiveScore = Math.min(effectiveScore, 64);
+  } else if (scoreSpread < 10) {
+    effectiveScore = Math.min(effectiveScore, 69);
   }
 
-  // 4. Timeframe-Specific 100-Point Confluence Scoring
-  let bollingerScore = 15;
-  let rsiScore = 11;
-  let emaScore = 15;
-  let srScore = 12;
-  let candleScore = 11;
-  let volumeScore = 8;
-  let volatilityScore = 5;
-
-  // Bollinger Extreme / Band Positioning
-  const nearLowerBand = price <= bb.middle || lowerWickRatio >= 0.30;
-  const nearUpperBand = price >= bb.middle || upperWickRatio >= 0.30;
-  if ((isCall && nearLowerBand) || (!isCall && nearUpperBand)) {
-    bollingerScore = price <= bb.lower || price >= bb.upper ? 20 : 18;
-  }
-
-  // RSI Score (calibrated per timeframe: 30s RSI7, 1m RSI7, 5m RSI14)
-  if (isCall) {
-    rsiScore = rsiVal <= spec.rsiOversold ? 15 : rsiVal <= 58 ? 14 : 10;
-  } else {
-    rsiScore = rsiVal >= spec.rsiOverbought ? 15 : rsiVal >= 42 ? 14 : 10;
-  }
-
-  // EMA Alignment Score
-  if (isCall && emaFast >= emaMid) {
-    emaScore = emaMid >= emaSlow * 0.9999 ? 20 : 18;
-  } else if (!isCall && emaFast <= emaMid) {
-    emaScore = emaMid <= emaSlow * 1.0001 ? 20 : 18;
-  } else {
-    emaScore = 13;
-  }
-
-  // S/R & 10-Candle Structural Flow Score
-  if (spec.id === "5m") {
-    srScore = (isCall && bullCount10 >= 6) || (!isCall && bearCount10 >= 6) ? 15 : 13;
-  } else if (spec.id === "30s") {
-    const spikeExhaustion = lastRange > avgRange * 2.4;
-    srScore = spikeExhaustion ? 8 : 14;
-  } else {
-    srScore = trendRegime !== "RANGING" ? 15 : 13;
-  }
-
-  // Candle Rejection / Engulfing Score
-  const bullishCandleConfirm = isCall && (lastClose > lastOpen || lowerWickRatio >= 0.28 || lastClose > Number(prevCandle.high ?? lastClose));
-  const bearishCandleConfirm = !isCall && (lastClose < lastOpen || upperWickRatio >= 0.28 || lastClose < Number(prevCandle.low ?? lastClose));
-  candleScore = bullishCandleConfirm || bearishCandleConfirm ? (bodyRatio >= 0.45 ? 15 : 14) : 11;
-
-  // Volume & Volatility Filters
-  const avgVol = lookback10.reduce((s: number, c: any) => s + Number(c.volume ?? 60), 0) / Math.max(1, lookback10.length);
-  volumeScore = Number(lastCandle.volume ?? 60) >= avgVol * 0.95 ? 10 : 8;
-  const isFlatSqueeze = hasCandles && bb.bandwidthPct > 0 && bb.bandwidthPct < 0.008 && avgRange < spreadOffset * 0.15;
-  volatilityScore = isFlatSqueeze ? 1 : 5;
-
-  const totalScore = bollingerScore + rsiScore + emaScore + srScore + candleScore + volumeScore + volatilityScore;
-  const confidence = Math.min(97, Math.max(68, totalScore));
+  const confidence = Math.min(97, Math.max(15, effectiveScore));
 
   let setupLevel: "STRONG SETUP" | "VALID SETUP" | "NO TRADE" = "STRONG SETUP";
-  if (confidence < 75 || isFlatSqueeze) setupLevel = "NO TRADE";
+  if (confidence < 75 || isFlatSqueeze || isSpikeExhaustion || scoreSpread < 10) setupLevel = "NO TRADE";
   else if (confidence < 85) setupLevel = "VALID SETUP";
 
-  const requiredThreshold = Math.min(94, Math.max(75, minConfidence));
-  const decision = !isFlatSqueeze && confidence >= requiredThreshold ? (isCall ? "CALL" : "PUT") : "NO_SIGNAL";
+  const requiredThreshold = Math.min(98, Math.max(70, Number(minConfidence) || 85));
+  const decision =
+    !isFlatSqueeze &&
+    !isSpikeExhaustion &&
+    scoreSpread >= 10 &&
+    confidence >= requiredThreshold
+      ? isCall
+        ? "CALL"
+        : "PUT"
+      : "NO_SIGNAL";
 
   const trendDesc =
     trendRegime === "STRONG_DOWNTREND"
-      ? `Bearish Structure (${bearCount10}/10 Red, EMA ${spec.emaFastPeriod}<${spec.emaMidPeriod})`
+      ? `Bearish Structure (${bearCount10}/10 Red, EMA ${spec.emaFastPeriod}<${spec.emaMidPeriod}<${spec.emaSlowPeriod})`
       : trendRegime === "STRONG_UPTREND"
-      ? `Bullish Structure (${bullCount10}/10 Green, EMA ${spec.emaFastPeriod}>${spec.emaMidPeriod})`
+      ? `Bullish Structure (${bullCount10}/10 Green, EMA ${spec.emaFastPeriod}>${spec.emaMidPeriod}>${spec.emaSlowPeriod})`
       : `Balanced S/R Range (${bullCount10}G/${bearCount10}R)`;
 
   const bullishConfluences = [
-    `① ${spec.id.toUpperCase()} Trend Protection: ${trendDesc} — Counter-trend PUT traps blocked`,
-    `② Bollinger (${spec.bbPeriod},${spec.bbStdDev}): Lower Band ${bb.lower.toFixed(priceDecimalPlaces)} support bounce`,
-    `③ RSI(${spec.rsiPeriod}) Confirmation (${rsiScore}/15): RSI = ${rsiVal} turning upward`,
-    `④ EMA ${spec.emaFastPeriod}/${spec.emaMidPeriod}/${spec.emaSlowPeriod} (${emaScore}/20): Bullish trajectory confirmed`,
-    `⑤ Candle Structure (${candleScore}/15): Bullish rejection/close strength (${Math.round(bodyRatio * 100)}% body)`,
-    `⑥ Volume & Volatility (${volumeScore + volatilityScore}/15): Clean directional flow`,
+    `① ${spec.id.toUpperCase()} Trend & Structure: ${trendDesc}`,
+    `② Bollinger (${spec.bbPeriod},${spec.bbStdDev}) [${chosen.bollingerScore}/20]: Lower ${bb.lower.toFixed(priceDecimalPlaces)} (%B ${Math.round(bb.percentB * 100)}%)`,
+    `③ RSI(${spec.rsiPeriod}) [${chosen.rsiScore}/15]: RSI=${rsiVal} (${rsiCurlingUp ? "curling up" : "neutral"}), Stoch %K=${stoch.k}`,
+    `④ EMA ${spec.emaFastPeriod}/${spec.emaMidPeriod}/${spec.emaSlowPeriod} + MACD [${chosen.emaScore}/20]: ${macd.hist >= 0 ? "Bullish" : "Mixed"} momentum`,
+    `⑤ Candle & S/R [${chosen.candleScore + chosen.srScore}/30]: Rejection wick ${Math.round(lowerWickRatio * 100)}%, body ${Math.round(bodyRatio * 100)}%`,
+    `⑥ Volume & Volatility [${chosen.volumeScore + chosen.volatilityScore}/15]: Vol ${volRatio.toFixed(2)}x SMA10`,
   ];
 
   const bearishConfluences = [
-    `① ${spec.id.toUpperCase()} Trend Protection: ${trendDesc} — Counter-trend CALL traps blocked`,
-    `② Bollinger (${spec.bbPeriod},${spec.bbStdDev}): Upper Band ${bb.upper.toFixed(priceDecimalPlaces)} resistance rejection`,
-    `③ RSI(${spec.rsiPeriod}) Confirmation (${rsiScore}/15): RSI = ${rsiVal} turning downward`,
-    `④ EMA ${spec.emaFastPeriod}/${spec.emaMidPeriod}/${spec.emaSlowPeriod} (${emaScore}/20): Bearish trajectory confirmed`,
-    `⑤ Candle Structure (${candleScore}/15): Bearish rejection/close strength (${Math.round(bodyRatio * 100)}% body)`,
-    `⑥ Volume & Volatility (${volumeScore + volatilityScore}/15): Clean directional flow`,
+    `① ${spec.id.toUpperCase()} Trend & Structure: ${trendDesc}`,
+    `② Bollinger (${spec.bbPeriod},${spec.bbStdDev}) [${chosen.bollingerScore}/20]: Upper ${bb.upper.toFixed(priceDecimalPlaces)} (%B ${Math.round(bb.percentB * 100)}%)`,
+    `③ RSI(${spec.rsiPeriod}) [${chosen.rsiScore}/15]: RSI=${rsiVal} (${rsiCurlingDown ? "turning down" : "neutral"}), Stoch %K=${stoch.k}`,
+    `④ EMA ${spec.emaFastPeriod}/${spec.emaMidPeriod}/${spec.emaSlowPeriod} + MACD [${chosen.emaScore}/20]: ${macd.hist <= 0 ? "Bearish" : "Mixed"} momentum`,
+    `⑤ Candle & S/R [${chosen.candleScore + chosen.srScore}/30]: Upper wick ${Math.round(upperWickRatio * 100)}%, body ${Math.round(bodyRatio * 100)}%`,
+    `⑥ Volume & Volatility [${chosen.volumeScore + chosen.volatilityScore}/15]: Vol ${volRatio.toFixed(2)}x SMA10`,
   ];
 
+  const blockReason = isFlatSqueeze
+    ? "Low-volatility squeeze detected"
+    : isSpikeExhaustion
+    ? "Abnormal vertical spike (>2.4x ATR) blocked"
+    : scoreSpread < 10
+    ? `Conflicting directional pressure (Bull ${bullEval.totalScore} vs Bear ${bearEval.totalScore})`
+    : `Score ${confidence}/100 < ${requiredThreshold}% required`;
+
   const tradeReason = isCall
-    ? `[${spec.id.toUpperCase()} ${spec.id === "30s" ? "Turbo Scalp" : spec.id === "5m" ? "Macro Structure" : "Precision Pullback"}] (${pair}): ${trendDesc} + RSI(${spec.rsiPeriod})=${rsiVal} bullish support bounce.`
-    : `[${spec.id.toUpperCase()} ${spec.id === "30s" ? "Turbo Scalp" : spec.id === "5m" ? "Macro Structure" : "Precision Pullback"}] (${pair}): ${trendDesc} + RSI(${spec.rsiPeriod})=${rsiVal} bearish resistance rejection.`;
+    ? `[${spec.id.toUpperCase()} ${spec.id === "30s" ? "Turbo Scalp" : spec.id === "5m" ? "Macro Structure" : "Precision Pullback"}] (${pair}): ${trendDesc} + RSI(${spec.rsiPeriod})=${rsiVal} + MACD bullish confluence (${confidence}/100).`
+    : `[${spec.id.toUpperCase()} ${spec.id === "30s" ? "Turbo Scalp" : spec.id === "5m" ? "Macro Structure" : "Precision Pullback"}] (${pair}): ${trendDesc} + RSI(${spec.rsiPeriod})=${rsiVal} + MACD bearish confluence (${confidence}/100).`;
 
   return {
     decision,
@@ -1704,20 +1980,20 @@ function generateRuleBasedSignal(
     setupLevel: decision === "NO_SIGNAL" ? "NO TRADE" : setupLevel,
     reason:
       decision === "NO_SIGNAL"
-        ? `${spec.id.toUpperCase()} Filter: Confluence (${confidence}/100) below ${requiredThreshold}% or flat squeeze detected. Waiting for clean ${spec.id.toUpperCase()} setup.`
+        ? `${spec.id.toUpperCase()} Filter: ${blockReason}. Waiting for clean ${spec.id.toUpperCase()} setup.`
         : tradeReason,
     confluences: isCall ? bullishConfluences : bearishConfluences,
     scoreBreakdown: {
-      bollingerExtreme: bollingerScore,
-      rsiReversal: rsiScore,
-      emaAlignment: emaScore,
-      supportResistance: srScore,
-      candleConfirmation: candleScore,
-      volumeFilter: volumeScore,
-      volatilityFilter: volatilityScore,
-      totalScore,
+      bollingerExtreme: chosen.bollingerScore,
+      rsiReversal: chosen.rsiScore,
+      emaAlignment: chosen.emaScore,
+      supportResistance: chosen.srScore,
+      candleConfirmation: chosen.candleScore,
+      volumeFilter: chosen.volumeScore,
+      volatilityFilter: chosen.volatilityScore,
+      totalScore: confidence,
     },
-    riskLevel: confidence >= 91 ? "LOW" : confidence >= 82 ? "MEDIUM" : "HIGH",
+    riskLevel: confidence >= 90 ? "LOW" : confidence >= 78 ? "MEDIUM" : "HIGH",
     suggestedExpiry: timeframe,
     trendDirection: trendRegime === "STRONG_DOWNTREND" ? "BEARISH" : trendRegime === "STRONG_UPTREND" ? "BULLISH" : "NEUTRAL",
     keyLevels: {

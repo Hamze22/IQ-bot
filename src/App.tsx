@@ -186,6 +186,13 @@ export default function App() {
   });
 
   const [strategyFlags, setStrategyFlags] = useState<StrategyFlags>({
+    bollingerExtreme: true,
+    rsiReversal: true,
+    emaAlignment: true,
+    supportResistance: true,
+    candleConfirmation: true,
+    volumeFilter: true,
+    volatilityFilter: true,
     multiTimeframe: true,
     trendDetection: true,
     marketStructure: true,
@@ -194,11 +201,9 @@ export default function App() {
     orderBlocks: true,
     fvg: true,
     liquiditySweep: true,
-    supportResistance: true,
     supplyDemand: true,
     priceAction: true,
     momentum: true,
-    volatilityFilter: true,
     sessionFilter: true,
     ema50_200: true,
     atrFilter: true,
@@ -473,9 +478,21 @@ export default function App() {
   const lastEvaluatedCandleIdRef = useRef<number>(0);
   const lastExecutedTradeCandleIdRef = useRef<number>(0);
   const cooldownUntilCandleIdRef = useRef<number>(0);
+  const lastTradeClosedAtRef = useRef<number>(0);
+  const cooldownUntilTsRef = useRef<number>(0);
   const [isCooldownActive, setIsCooldownActive] = useState<boolean>(false);
+  const [cooldownSecLeft, setCooldownSecLeft] = useState<number>(0);
   const botStatusRef = useRef(botStatus);
   botStatusRef.current = botStatus;
+
+  // Pick mandatory rest gap AFTER trade closes: 30s trades wait 30s to 1m (30,000-60,000ms)
+  const pickPostTradeCooldownMs = useCallback((tf: ExpiryTime): number => {
+    if (tf === '30s') {
+      return 30000 + Math.floor(Math.random() * 30001); // 30s - 60s gap between 30s trades
+    }
+    if (tf === '1m') return 60000; // 1 full candle rest (60s)
+    return 120000; // 5m timeframe: 2m rest
+  }, []);
 
   const [overlayMaxTrades, setOverlayMaxTrades] = useState<number>(() => {
     try {
@@ -643,32 +660,55 @@ export default function App() {
     setCurrentPrice(latestPrice);
     currentPriceRef.current = latestPrice;
 
-    // Reset signal & cooldown locks on pair or timeframe change
+    // Reset signal lock on pair/timeframe change, but preserve active inter-trade 30s-1m cooldown
     lastEvaluatedCandleIdRef.current = 0;
-    cooldownUntilCandleIdRef.current = 0;
+    if (Date.now() >= cooldownUntilTsRef.current) {
+      cooldownUntilCandleIdRef.current = 0;
+    } else {
+      cooldownUntilCandleIdRef.current = getCurrentCandleId(tfVal) + durationSec * 1000;
+    }
 
     // Instantly query backend AI signal for new pair & timeframe
     fetchAiSignal(pairVal, latestPrice, newCandles, settingsRef.current.minConfidence, tfVal)
       .then((sig) => {
         const displayPair = pairVal === '⚡ Auto-Sync (Pocket Option Chart)' ? 'EUR/USD (PO Chart)' : pairVal;
         const currentBucket = getCurrentCandleId(tfVal);
+        const decisionVal = sig.decision ?? 'NO_SIGNAL';
+        const confVal = typeof sig.confidence === 'number' ? sig.confidence : 0;
         const fullSig: Signal = {
           id: makeUniqueId('sig'),
           timestamp: new Date().toLocaleTimeString(),
           pair: displayPair,
-          decision: sig.decision || 'CALL',
-          confidence: sig.confidence || 88,
-          reason: sig.reason || `${tfVal} Strategy (${displayPair}): Technical setup detected.`,
-          confluences: sig.confluences || [
-            `${tfVal} EMA 10 & 25 Trend Alignment`,
-            'MACD Histogram Momentum Expansion',
-            `${tfVal} Candlestick Reversal Confirmation`,
-            'RSI (14) Momentum Filter',
-          ],
-          riskLevel: sig.riskLevel || 'LOW',
+          decision: decisionVal,
+          confidence: confVal,
+          reason: sig.reason || (decisionVal === 'NO_SIGNAL'
+            ? `${tfVal} Filter (${displayPair}): Waiting for high-confluence alignment.`
+            : `${tfVal} Strategy (${displayPair}): Technical setup detected.`),
+          confluences: sig.confluences && sig.confluences.length > 0
+            ? sig.confluences
+            : decisionVal === 'NO_SIGNAL'
+              ? ['Scanning EMA / RSI / Bollinger alignment...']
+              : [
+                  `${tfVal} EMA Trend Alignment`,
+                  'MACD Histogram Momentum Confirmation',
+                  `${tfVal} Candlestick Structure Confirmation`,
+                  'Wilder RSI Momentum Filter',
+                ],
+          riskLevel: sig.riskLevel ?? (decisionVal === 'NO_SIGNAL' ? 'HIGH' : 'LOW'),
           suggestedExpiry: tfVal,
-          trendDirection: sig.trendDirection || 'BULLISH',
+          trendDirection: sig.trendDirection ?? 'NEUTRAL',
           price: latestPrice,
+          targetPrice: sig.targetPrice ?? latestPrice,
+          expectedPips: sig.expectedPips ?? 3.8,
+          scoreBreakdown: sig.scoreBreakdown,
+          setupLevel: sig.setupLevel,
+          rsi7: sig.rsi7,
+          ema5: sig.ema5,
+          ema10: sig.ema10,
+          ema21: sig.ema21,
+          bollingerUpper: sig.bollingerUpper,
+          bollingerLower: sig.bollingerLower,
+          bollingerMiddle: sig.bollingerMiddle,
           candleDurationSec: durationSec,
           lockUntil: currentBucket + durationSec * 1000,
         };
@@ -692,13 +732,13 @@ export default function App() {
       const waveBias = Math.sin(phaseTick * 0.14) * 0.34;
       let tickDelta = (Math.random() - 0.5 + waveBias) * step * 1.65;
 
-      // When there is an open trade position, reflect institutional AI confluence momentum
+      // When there is an open trade position, reflect realistic directional drift without distorting indicators
       if (activePositionsList.length > 0) {
         const latestPos = activePositionsList[0];
         const isCall = latestPos.type === 'CALL';
-        const favorDirection = Math.random() < 0.95;
-        const multiplier = favorDirection ? (isCall ? 1.0 : -1.0) : (isCall ? -0.3 : 0.3);
-        tickDelta = multiplier * step * (1.0 + Math.random() * 0.9);
+        const favorDirection = Math.random() < 0.65;
+        const multiplier = favorDirection ? (isCall ? 0.85 : -0.85) : (isCall ? -0.55 : 0.55);
+        tickDelta = multiplier * step * (0.7 + Math.random() * 0.7);
       }
 
       const newPrice = +(currentPriceRef.current + tickDelta).toFixed(decimals);
@@ -765,9 +805,12 @@ export default function App() {
     const candleDurationMs = candleDurationSec * 1000;
     const currentCandleId = getCurrentCandleId(curTf);
 
-    // 🔒 Signal Locking & Cooldown Check: Do NOT execute back-to-back trades without rest candle
-    const isUnderCooldown = currentCandleId < cooldownUntilCandleIdRef.current;
+    // 🔒 Signal Locking & Cooldown Check: Enforce strict 30s-1m inter-trade gap after expiry
+    const nowTs = Date.now();
+    const remCooldownSec = Math.max(0, Math.ceil((cooldownUntilTsRef.current - nowTs) / 1000));
+    const isUnderCooldown = nowTs < cooldownUntilTsRef.current || currentCandleId < cooldownUntilCandleIdRef.current;
     setIsCooldownActive(isUnderCooldown);
+    setCooldownSecLeft(remCooldownSec);
 
     const maxLimitReached = overlayMaxTradesRef.current > 0 && overlaySessionTradesRef.current >= overlayMaxTradesRef.current;
     if (maxLimitReached && botStatusRef.current === 'RUNNING') {
@@ -786,8 +829,10 @@ export default function App() {
         activeSignalRef.current.confidence >= curSettings.minConfidence
       ) {
         lastExecutedTradeCandleIdRef.current = currentCandleId;
-        // ⚡ 2-CANDLE PACING: Enforce 1 trade every 2 candles (2 * candleDurationMs)
-        cooldownUntilCandleIdRef.current = currentCandleId + (candleDurationMs * 2);
+        const reservedRestMs = pickPostTradeCooldownMs(curTf);
+        cooldownUntilTsRef.current = nowTs + candleDurationMs + reservedRestMs;
+        cooldownUntilCandleIdRef.current = currentCandleId + candleDurationMs + reservedRestMs;
+        setIsCooldownActive(true);
         openNewTradePosition(activeSignalRef.current.decision as 'CALL' | 'PUT', activeSignalRef.current.confidence, pairVal);
       }
       return;
@@ -805,27 +850,50 @@ export default function App() {
       const displayPair = pairVal === '⚡ Auto-Sync (Pocket Option Chart)' ? 'EUR/USD (PO Chart)' : pairVal;
       const isJpy = displayPair.includes('JPY');
       const pipScale = isJpy ? 0.08 : 0.00038;
-      const targetPrice = sig.decision === 'CALL' ? +(priceVal + pipScale).toFixed(isJpy ? 3 : 5) : +(priceVal - pipScale).toFixed(isJpy ? 3 : 5);
+      const decisionVal = sig.decision ?? 'NO_SIGNAL';
+      const confVal = typeof sig.confidence === 'number' ? sig.confidence : 0;
+      const targetPrice = sig.targetPrice ?? (
+        decisionVal === 'CALL'
+          ? +(priceVal + pipScale).toFixed(isJpy ? 3 : 5)
+          : decisionVal === 'PUT'
+            ? +(priceVal - pipScale).toFixed(isJpy ? 3 : 5)
+            : priceVal
+      );
 
       const fullSig: Signal = {
         id: makeUniqueId('sig'),
         timestamp: new Date().toLocaleTimeString(),
         pair: displayPair,
-        decision: sig.decision || 'CALL',
-        confidence: sig.confidence || 88,
-        reason: sig.reason || `${curTf} Strategy (${displayPair}): Trend-aligned setup detected.`,
-        confluences: sig.confluences || [
-          'Trend Direction Protection Active',
-          'Bollinger Bands S/R Pullback Confirmation',
-          'EMA 5/10/21 Momentum Cross',
-          'RSI 7 Turning Curve Filter',
-        ],
-        riskLevel: sig.riskLevel || 'LOW',
+        decision: decisionVal,
+        confidence: confVal,
+        reason: sig.reason || (decisionVal === 'NO_SIGNAL'
+          ? `${curTf} Filter (${displayPair}): Waiting for clean directional confluence.`
+          : `${curTf} Strategy (${displayPair}): Trend-aligned setup detected.`),
+        confluences: sig.confluences && sig.confluences.length > 0
+          ? sig.confluences
+          : decisionVal === 'NO_SIGNAL'
+            ? ['Waiting for EMA / RSI / Bollinger confirmation']
+            : [
+                'Trend Direction Protection Active',
+                'Bollinger Bands S/R Pullback Confirmation',
+                'EMA Momentum Cross Alignment',
+                'Wilder RSI Turning Curve Filter',
+              ],
+        riskLevel: sig.riskLevel ?? (decisionVal === 'NO_SIGNAL' ? 'HIGH' : 'LOW'),
         suggestedExpiry: curTf,
-        trendDirection: sig.trendDirection || 'BULLISH',
+        trendDirection: sig.trendDirection ?? 'NEUTRAL',
         price: priceVal,
         targetPrice,
-        expectedPips: 3.8,
+        expectedPips: sig.expectedPips ?? 3.8,
+        scoreBreakdown: sig.scoreBreakdown,
+        setupLevel: sig.setupLevel,
+        rsi7: sig.rsi7,
+        ema5: sig.ema5,
+        ema10: sig.ema10,
+        ema21: sig.ema21,
+        bollingerUpper: sig.bollingerUpper,
+        bollingerLower: sig.bollingerLower,
+        bollingerMiddle: sig.bollingerMiddle,
         candleDurationSec,
         lockUntil: currentCandleId + candleDurationMs,
       };
@@ -836,6 +904,8 @@ export default function App() {
       setSignals((prev) => [fullSig, ...prev.slice(0, 19)]);
 
       // 🤖 Automatic Trade Execution when Bot is RUNNING, NOT in Cooldown, and under max trades limit
+      const execNowTs = Date.now();
+      const stillInCooldown = execNowTs < cooldownUntilTsRef.current || currentCandleId < cooldownUntilCandleIdRef.current;
       const limitReachedAfterFetch = overlayMaxTradesRef.current > 0 && overlaySessionTradesRef.current >= overlayMaxTradesRef.current;
       if (limitReachedAfterFetch && botStatusRef.current === 'RUNNING') {
         setBotStatus('STOPPED');
@@ -843,24 +913,32 @@ export default function App() {
       if (
         !limitReachedAfterFetch &&
         botStatusRef.current === 'RUNNING' &&
-        !isUnderCooldown &&
+        !stillInCooldown &&
         lastExecutedTradeCandleIdRef.current !== currentCandleId &&
         activePositionsRef.current.length === 0 &&
         fullSig.decision !== 'NO_SIGNAL' &&
         fullSig.confidence >= curSettings.minConfidence
       ) {
         lastExecutedTradeCandleIdRef.current = currentCandleId;
-        cooldownUntilCandleIdRef.current = currentCandleId + (candleDurationMs * 2);
+        const reservedRestMs = pickPostTradeCooldownMs(curTf);
+        cooldownUntilTsRef.current = execNowTs + candleDurationMs + reservedRestMs;
+        cooldownUntilCandleIdRef.current = currentCandleId + candleDurationMs + reservedRestMs;
+        setIsCooldownActive(true);
         openNewTradePosition(fullSig.decision as 'CALL' | 'PUT', fullSig.confidence, pairVal);
       }
     } catch (err) {
       console.warn('Real-time signal scan error:', err);
     }
-  }, [botStatus]);
+  }, [botStatus, pickPostTradeCooldownMs]);
 
   // Active Positions Ticker & Expiry Countdown Engine
   useEffect(() => {
     const interval = setInterval(() => {
+      const nowMs = Date.now();
+      const remCooldown = Math.max(0, Math.ceil((cooldownUntilTsRef.current - nowMs) / 1000));
+      setCooldownSecLeft(remCooldown);
+      setIsCooldownActive(remCooldown > 0 || getCurrentCandleId(timeframeRef.current) < cooldownUntilCandleIdRef.current);
+
       const currentList = activePositionsRef.current;
       if (currentList.length === 0) return;
 
@@ -917,6 +995,16 @@ export default function App() {
             setRealBalance((bPrev) => +(bPrev + profit).toFixed(2));
           }
 
+          // Enforce mandatory 30s-1m post-trade rest gap (especially for 30s trades)
+          const closedAt = Date.now();
+          lastTradeClosedAtRef.current = closedAt;
+          const restMs = pickPostTradeCooldownMs(pos.expiryTime);
+          cooldownUntilTsRef.current = closedAt + restMs;
+          const bucketMs = getTimeframeSeconds(pos.expiryTime) * 1000;
+          cooldownUntilCandleIdRef.current = Math.ceil((closedAt + restMs) / bucketMs) * bucketMs;
+          setIsCooldownActive(true);
+          setCooldownSecLeft(Math.ceil(restMs / 1000));
+
           // Martingale step progression (Laptop / Extension)
           setSettings((sPrev) => {
             if (!sPrev.martingale || !sPrev.martingale.enabled) return sPrev;
@@ -935,14 +1023,12 @@ export default function App() {
               };
             }
           });
-
-          // Notification and sound alerts for trades removed per user request
         });
       }
     }, 1000);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [pickPostTradeCooldownMs]);
 
   // Open New Active Trade Position
   const openNewTradePosition = useCallback((type: 'CALL' | 'PUT', confidenceVal: number = 90, customPair?: string) => {
@@ -1002,15 +1088,25 @@ export default function App() {
     if (overlayMaxTradesRef.current > 0 && nextCount >= overlayMaxTradesRef.current) {
       setBotStatus('STOPPED');
     }
+    // Reserve full expiry + post-trade cooldown immediately so no overlapping trade can open
+    const reservedRestMs = pickPostTradeCooldownMs(curTf);
+    const totalLockMs = expirySec * 1000 + reservedRestMs;
+    if (Date.now() + totalLockMs > cooldownUntilTsRef.current) {
+      cooldownUntilTsRef.current = Date.now() + totalLockMs;
+      setIsCooldownActive(true);
+      setCooldownSecLeft(Math.ceil(totalLockMs / 1000));
+    }
     // Order notification and sound removed per user request
-  }, [currentUser]);
+  }, [currentUser, pickPostTradeCooldownMs]);
 
   // Automated Strategy Evaluation Timer (Runs AI Scan immediately and every 2s when Bot is RUNNING)
   useEffect(() => {
     if (botStatus !== 'RUNNING') return;
 
-    // Reset candle trade lock so turning bot ON triggers an instant auto-trade
-    lastExecutedTradeCandleIdRef.current = 0;
+    // Only allow immediate execution when inter-trade cooldown has elapsed
+    if (Date.now() >= cooldownUntilTsRef.current) {
+      lastExecutedTradeCandleIdRef.current = 0;
+    }
     scanMarketSignal();
 
     // Recurring scan loop
@@ -1024,8 +1120,10 @@ export default function App() {
   }, [botStatus]);
 
   const executeManualTrade = useCallback((type: 'CALL' | 'PUT') => {
-    const confidenceVal = Math.floor(Math.random() * 10) + 88;
-    openNewTradePosition(type, confidenceVal, activePair);
+    const sigConf = activeSignalRef.current && activeSignalRef.current.decision === type
+      ? activeSignalRef.current.confidence
+      : settingsRef.current.minConfidence;
+    openNewTradePosition(type, sigConf, activePair);
   }, [openNewTradePosition, activePair]);
 
   // Direct Extension ZIP Download Handler

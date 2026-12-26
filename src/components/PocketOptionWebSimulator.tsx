@@ -466,28 +466,37 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
     };
   }, [isDragging]);
 
-  const confidence = activeSignal ? activeSignal.confidence : 92;
-  const decision = activeSignal ? activeSignal.decision : 'CALL';
+  const confidence = activeSignal ? activeSignal.confidence : 0;
+  const decision = activeSignal ? activeSignal.decision : 'NO_SIGNAL';
 
   const dynamicRsi = React.useMemo(() => {
-    if (candles && candles.length >= 5) {
-      const closes = candles.slice(-14).map((c) => c.close);
-      if (closes.length >= 2) {
-        let gains = 0;
-        let losses = 0;
-        for (let i = 1; i < closes.length; i++) {
-          const diff = closes[i] - closes[i - 1];
-          if (diff >= 0) gains += diff;
-          else losses += Math.abs(diff);
-        }
-        if (losses > 0) {
-          const rs = gains / losses;
-          return +(100 - 100 / (1 + rs)).toFixed(1);
-        }
-      }
+    if (activeSignal && typeof activeSignal.rsi7 === 'number') {
+      return activeSignal.rsi7;
     }
-    return decision === 'CALL' ? 62.8 : decision === 'PUT' ? 37.2 : 50.0;
-  }, [candles, decision]);
+    const period = timeframe === '5m' ? 14 : 7;
+    if (candles && candles.length >= period + 2) {
+      const closes = candles.map((c) => c.close);
+      let avgGain = 0;
+      let avgLoss = 0;
+      for (let i = 1; i <= period; i++) {
+        const diff = closes[i] - closes[i - 1];
+        if (diff >= 0) avgGain += diff;
+        else avgLoss += Math.abs(diff);
+      }
+      avgGain /= period;
+      avgLoss /= period;
+      for (let i = period + 1; i < closes.length; i++) {
+        const diff = closes[i] - closes[i - 1];
+        avgGain = (avgGain * (period - 1) + (diff >= 0 ? diff : 0)) / period;
+        avgLoss = (avgLoss * (period - 1) + (diff < 0 ? Math.abs(diff) : 0)) / period;
+      }
+      if (avgLoss === 0 && avgGain === 0) return 50.0;
+      if (avgLoss === 0) return 99.0;
+      const rs = avgGain / avgLoss;
+      return +Math.min(99, Math.max(1, 100 - 100 / (1 + rs))).toFixed(1);
+    }
+    return 50.0;
+  }, [activeSignal, candles, timeframe]);
 
   return (
     <div
@@ -1493,16 +1502,26 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
                     <div className="text-left">
                       <div className="flex items-center gap-1.5">
                         <span className="text-[9px] font-black text-cyan-300">GEMINI AI VERIFIER</span>
-                        <span className="text-[7.5px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">
-                          {confidence >= 85 ? '🟢 96% VERIFIED SAFE' : '🟡 88% VALID'}
+                        <span className={`text-[7.5px] font-mono px-1.5 py-0.2 rounded border font-bold ${
+                          decision === 'NO_SIGNAL'
+                            ? 'bg-slate-800 text-slate-300 border-slate-700'
+                            : confidence >= 85
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                              : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        }`}>
+                          {decision === 'NO_SIGNAL'
+                            ? `⚪ ${confidence}% WAIT`
+                            : confidence >= 85
+                              ? `🟢 ${confidence}% SAFE`
+                              : `🟡 ${confidence}% VALID`}
                         </span>
                       </div>
                       <p className="text-[8.5px] text-slate-400 line-clamp-1 group-hover:text-slate-200">
                         {decision === 'CALL'
-                          ? `${timeframe.toUpperCase()} Reversal: Lower Band + RSI 7 (<30) + EMA 5 cross`
+                          ? `${timeframe.toUpperCase()} Bullish: BB %B + ${timeframe === '5m' ? 'RSI 14' : 'RSI 7'} (${dynamicRsi}) + EMA cross`
                           : decision === 'PUT'
-                          ? `${timeframe.toUpperCase()} Reversal: Upper Band + RSI 7 (>70) + EMA 5 cross`
-                          : 'Confluence filter active. Scanning for 85+ setup.'}
+                          ? `${timeframe.toUpperCase()} Bearish: BB %B + ${timeframe === '5m' ? 'RSI 14' : 'RSI 7'} (${dynamicRsi}) + EMA cross`
+                          : activeSignal?.reason || 'Confluence filter active. Waiting for clean setup.'}
                       </p>
                     </div>
                   </div>
