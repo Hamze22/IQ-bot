@@ -213,8 +213,13 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
 
   const handleActivateOverlayLicense = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const clean = licenseInput.trim().toUpperCase();
-    if (clean.length < 6) {
+    const clean = licenseInput
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (clean.replace(/[^A-Z0-9]/g, '').length < 6) {
       setLicenseError('Enter a valid License Number (e.g. PO-VIP1-2026-8899)');
       return;
     }
@@ -223,9 +228,10 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
     try {
       const res = await authService.verifyLicenseKey(clean);
       if (res.valid) {
+        const finalKey = res.license?.licenseKey || clean;
         try {
           localStorage.setItem('po_overlay_license_activated_v1', 'true');
-          localStorage.setItem('po_overlay_license_key_v1', clean);
+          localStorage.setItem('po_overlay_license_key_v1', finalKey);
         } catch {}
         setIsOverlayLicensed(true);
         setLicenseInput('');

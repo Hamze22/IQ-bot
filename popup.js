@@ -325,11 +325,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   const FIRESTORE_USERS_URL = 'https://firestore.googleapis.com/v1/projects/' + FIRESTORE_PROJECT_ID + '/databases/' + FIRESTORE_DB_ID + '/documents/users';
   const FIRESTORE_USERS_LIST_URL = FIRESTORE_USERS_URL + '?key=' + FIRESTORE_API_KEY + '&pageSize=300';
   const API_ORIGIN = (typeof window !== 'undefined' && window.location && window.location.protocol === 'chrome-extension:')
-    ? 'https://ais-pre-npxacr4rnu6apj6rwaoeel-221043921390.europe-west2.run.app'
+    ? 'https://ais-pre-znzrj2okgfpel6dlen533z-433600913646.europe-west2.run.app'
     : '';
   const SERVER_USERS_URL = API_ORIGIN + '/api/auth/users';
   const SERVER_SYNC_URL = API_ORIGIN + '/api/auth/sync';
-  const SERVER_STATUS_URL = API_ORIGIN + '/api/auth/status';
+  const SERVER_STATUS_URL = API_ORIGIN + '/api/auth/update-status';
   const SERVER_LICENSES_URL = API_ORIGIN + '/api/licenses';
   const SERVER_LICENSES_MY_URL = API_ORIGIN + '/api/licenses/my';
   const SERVER_LICENSES_SYNC_ACTIVE_URL = API_ORIGIN + '/api/licenses/sync-active';
@@ -1612,6 +1612,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     return cachedLicensesList;
   }
 
+  function generateDeterministicPopupLicenseKey(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (cleanEmail === 'trade.vip@gmail.com') return 'PO-VIP1-2026-8899';
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let h1 = 2166136261 >>> 0;
+    let h2 = 3735928559 >>> 0;
+    for (let i = 0; i < cleanEmail.length; i++) {
+      const ch = cleanEmail.charCodeAt(i);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 16777619) >>> 0;
+      h2 = (Math.imul(h2 ^ ch, 2246822519) + 3266489917) >>> 0;
+    }
+    const segs = [];
+    let state = (h1 ^ h2) >>> 0;
+    for (let s = 0; s < 3; s++) {
+      let seg = '';
+      for (let c = 0; c < 4; c++) {
+        state = (Math.imul(state ^ (s * 97 + c * 31), 1664525) + 1013904223) >>> 0;
+        seg += chars.charAt(state % chars.length);
+      }
+      segs.push(seg);
+    }
+    return 'PO-' + segs[0] + '-' + segs[1] + '-' + segs[2];
+  }
+
   async function ensureLicenseForPopupUser(user) {
     if (!user || !user.email) return null;
     const cleanEmail = user.email.trim().toLowerCase();
@@ -1626,7 +1651,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       await fetchCloudLicenses();
       return cachedLicensesList.find((l) => l.licenseKey === fetched) || { licenseKey: fetched, ownerEmail: cleanEmail, status: 'ACTIVE' };
     }
-    const rawKey = (user.licenseKey || '').trim().toUpperCase() || generatePopupLicenseKey();
+    const rawKey = (user.licenseKey || '').trim().toUpperCase() || generateDeterministicPopupLicenseKey(cleanEmail);
     const docId = 'lic_' + rawKey.replace(/[^A-Z0-9]/g, '_');
     const newLic = {
       id: docId,

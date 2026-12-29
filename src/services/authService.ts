@@ -12,7 +12,7 @@ import {
   isAdminEmail,
   CardDetails,
 } from '../types';
-import { db, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot } from '../lib/firebase';
+import { db, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot, query, where } from '../lib/firebase';
 
 declare const chrome: any;
 
@@ -46,6 +46,52 @@ const INITIAL_LICENSES: LicenseKey[] = [
     notes: 'Starter Overlay License Key',
   },
 ];
+
+export function normalizeLicenseKeyInput(raw: unknown): string {
+  return String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function licenseAlnumOnly(raw: unknown): string {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function isSameLicenseKey(a: unknown, b: unknown): boolean {
+  const normA = normalizeLicenseKeyInput(a);
+  const normB = normalizeLicenseKeyInput(b);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  return licenseAlnumOnly(normA) === licenseAlnumOnly(normB);
+}
+
+export function generateDeterministicUserLicenseCode(email: string): string {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail === 'trade.vip@gmail.com') return 'PO-VIP1-2026-8899';
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let h1 = 2166136261 >>> 0;
+  let h2 = 3735928559 >>> 0;
+  for (let i = 0; i < cleanEmail.length; i++) {
+    const ch = cleanEmail.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619) >>> 0;
+    h2 = (Math.imul(h2 ^ ch, 2246822519) + 3266489917) >>> 0;
+  }
+  const segs: string[] = [];
+  let state = (h1 ^ h2) >>> 0;
+  for (let s = 0; s < 3; s++) {
+    let seg = '';
+    for (let c = 0; c < 4; c++) {
+      state = (Math.imul(state ^ (s * 97 + c * 31), 1664525) + 1013904223) >>> 0;
+      seg += chars.charAt(state % chars.length);
+    }
+    segs.push(seg);
+  }
+  return `PO-${segs[0]}-${segs[1]}-${segs[2]}`;
+}
 
 export function getCanonicalUID(email: string, existingId?: string): string {
   if (existingId && existingId.startsWith('usr_')) {
@@ -737,7 +783,7 @@ class AuthService {
         demoBalance: typeof user.demoBalance === 'number' ? user.demoBalance : 10000,
         accountType: user.accountType || 'REAL',
         notes: user.notes || '',
-        licenseKey: user.licenseKey ? String(user.licenseKey).trim().toUpperCase() : '',
+        licenseKey: user.licenseKey ? normalizeLicenseKeyInput(user.licenseKey) : '',
       };
 
       setDoc(doc(db, 'users', uid), payload, { merge: true }).catch((err) => {
@@ -746,6 +792,21 @@ class AuthService {
         }
         console.warn('Firestore user sync fallback:', err?.message || err);
       });
+
+      if (typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
+        fetch('/api/auth/update-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: payload.email,
+            userId: uid,
+            status: payload.status,
+            plan: payload.plan,
+            balance: payload.balance,
+            licenseKey: payload.licenseKey || undefined,
+          }),
+        }).catch(() => {});
+      }
     } catch (e) {}
   }
 
@@ -1429,17 +1490,17 @@ class AuthService {
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail) return null;
     const matchedUser = this.users.find((u) => (u.email || '').trim().toLowerCase() === cleanEmail);
-    const userKey = matchedUser?.licenseKey ? matchedUser.licenseKey.trim().toUpperCase() : '';
+    const userKey = normalizeLicenseKeyInput(matchedUser?.licenseKey);
     const byEmail = this.licenses.find(
       (l) => (l.ownerEmail || '').trim().toLowerCase() === cleanEmail
     );
     if (byEmail) return byEmail;
     if (cleanEmail === 'trade.vip@gmail.com') {
-      const vip = this.licenses.find((l) => l.licenseKey.toUpperCase() === 'PO-VIP1-2026-8899');
+      const vip = this.licenses.find((l) => isSameLicenseKey(l.licenseKey, 'PO-VIP1-2026-8899'));
       if (vip) return vip;
     }
     if (userKey) {
-      const byKey = this.licenses.find((l) => l.licenseKey.toUpperCase() === userKey);
+      const byKey = this.licenses.find((l) => isSameLicenseKey(l.licenseKey, userKey));
       if (byKey) return byKey;
     }
     return null;
@@ -1467,8 +1528,8 @@ class AuthService {
         existing.ownerEmail = cleanEmail;
         licModified = true;
       }
-      if ((user.licenseKey || '').toUpperCase() !== existing.licenseKey.toUpperCase()) {
-        user.licenseKey = existing.licenseKey;
+      if (!isSameLicenseKey(user.licenseKey, existing.licenseKey)) {
+        user.licenseKey = normalizeLicenseKeyInput(existing.licenseKey);
         if (syncRemote) this.syncUserToFirestore(user);
       }
       if (licModified) {
@@ -1478,11 +1539,20 @@ class AuthService {
       return { license: existing, created: false };
     }
 
-    let keyCode = (user.licenseKey || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    let keyCode = normalizeLicenseKeyInput(user.licenseKey);
     if (keyCode.length < 6) {
-      do {
-        keyCode = this.generateLicenseKeyCode();
-      } while (this.licenses.some((l) => l.licenseKey.toUpperCase() === keyCode));
+      keyCode = generateDeterministicUserLicenseCode(cleanEmail);
+      const ownedByOther = this.licenses.some(
+        (l) =>
+          isSameLicenseKey(l.licenseKey, keyCode) &&
+          l.ownerEmail &&
+          l.ownerEmail.trim().toLowerCase() !== cleanEmail
+      );
+      if (ownedByOther) {
+        do {
+          keyCode = this.generateLicenseKeyCode();
+        } while (this.licenses.some((l) => isSameLicenseKey(l.licenseKey, keyCode)));
+      }
     }
 
     const docId = `lic_${keyCode.replace(/[^A-Z0-9]/g, '_')}`;
@@ -1501,7 +1571,7 @@ class AuthService {
     };
 
     user.licenseKey = keyCode;
-    this.licenses = [newLic, ...this.licenses.filter((l) => l.id !== docId && l.licenseKey.toUpperCase() !== keyCode)];
+    this.licenses = [newLic, ...this.licenses.filter((l) => l.id !== docId && !isSameLicenseKey(l.licenseKey, keyCode))];
     this.saveLicenses(false);
     if (syncRemote) {
       this.syncLicenseToFirestore(newLic);
@@ -1609,6 +1679,21 @@ class AuthService {
     const cachedUser = this.users.find((u) => (u.email || '').toLowerCase() === cleanEmail);
     const localLic = this.getLicenseForUser(cleanEmail);
     if (localLic && cachedUser) {
+      const isUserAct =
+        isAdminEmail(cleanEmail) ||
+        cachedUser.role === 'ADMIN' ||
+        cachedUser.approved === true ||
+        cachedUser.active === true ||
+        cachedUser.status === 'ACTIVE' ||
+        (cachedUser.status as string) === 'APPROVED';
+      if (isUserAct) {
+        // Ensure Firestore & backend stay in sync in the background
+        this.syncLicenseToFirestore(localLic);
+        if (!isSameLicenseKey(cachedUser.licenseKey, localLic.licenseKey)) {
+          cachedUser.licenseKey = localLic.licenseKey;
+          this.syncUserToFirestore(cachedUser);
+        }
+      }
       return {
         success: true,
         licenseKey: localLic.licenseKey,
@@ -1624,10 +1709,11 @@ class AuthService {
       if (resp.ok) {
         const data = await resp.json();
         if (data?.success && data.licenseKey) {
+          const cleanReturnedKey = normalizeLicenseKeyInput(data.licenseKey);
           if (data.license) {
             const parsedLic: LicenseKey = {
-              id: data.license.id || `lic_${String(data.licenseKey).replace(/[^A-Z0-9]/g, '_')}`,
-              licenseKey: String(data.licenseKey).trim().toUpperCase(),
+              id: data.license.id || `lic_${cleanReturnedKey.replace(/[^A-Z0-9]/g, '_')}`,
+              licenseKey: cleanReturnedKey,
               status: String(data.license.status || 'ACTIVE').toUpperCase() === 'REVOKED' ? 'REVOKED' : 'ACTIVE',
               ownerEmail: data.license.ownerEmail || cleanEmail,
               plan: data.license.plan || 'LIFETIME',
@@ -1638,23 +1724,24 @@ class AuthService {
               expiresAt: data.license.expiresAt || '',
               notes: data.license.notes || '',
             };
-            const idx = this.licenses.findIndex((l) => l.licenseKey.toUpperCase() === parsedLic.licenseKey);
+            const idx = this.licenses.findIndex((l) => isSameLicenseKey(l.licenseKey, parsedLic.licenseKey));
             if (idx >= 0) this.licenses[idx] = parsedLic;
             else this.licenses = [parsedLic, ...this.licenses];
             this.saveLicenses(false);
+            this.syncLicenseToFirestore(parsedLic);
           }
           if (cachedUser) {
-            cachedUser.licenseKey = String(data.licenseKey).trim().toUpperCase();
+            cachedUser.licenseKey = cleanReturnedKey;
             this.saveUsers(false);
           }
           if (this.currentUser && (this.currentUser.email || '').toLowerCase() === cleanEmail) {
-            this.currentUser.licenseKey = String(data.licenseKey).trim().toUpperCase();
+            this.currentUser.licenseKey = cleanReturnedKey;
             this.saveCurrentUser(false);
           }
           this.notifyListeners();
           return {
             success: true,
-            licenseKey: String(data.licenseKey).trim().toUpperCase(),
+            licenseKey: cleanReturnedKey,
             status: data.status || 'ACTIVE',
             license: data.license || null,
           };
@@ -1662,7 +1749,7 @@ class AuthService {
       }
     } catch (_e) {}
 
-    if (cachedUser && (cachedUser.status === 'ACTIVE' || isAdminEmail(cleanEmail))) {
+    if (cachedUser && (cachedUser.status === 'ACTIVE' || cachedUser.approved || cachedUser.active || isAdminEmail(cleanEmail))) {
       const res = this.ensureLicenseForActiveUser(cachedUser, true);
       if (res.license) {
         this.saveUsers(false);
@@ -1754,8 +1841,9 @@ class AuthService {
     license?: LicenseKey;
     error?: string;
   }> {
-    const cleanKey = String(rawKey || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
-    if (!cleanKey || cleanKey.length < 6) {
+    const cleanKey = normalizeLicenseKeyInput(rawKey);
+    const alnumKey = licenseAlnumOnly(cleanKey);
+    if (!cleanKey || alnumKey.length < 6) {
       return { valid: false, error: 'Please enter a valid License Number.' };
     }
 
@@ -1768,74 +1856,174 @@ class AuthService {
       });
       const data = await resp.json().catch(() => null);
       if (resp.ok && data?.valid && data.license) {
+        const verifiedKey = normalizeLicenseKeyInput(data.license.licenseKey || cleanKey);
         const verifiedLic: LicenseKey = {
-          id: data.license.id || `lic_${cleanKey.replace(/[^A-Z0-9]/g, '_')}`,
-          licenseKey: data.license.licenseKey || cleanKey,
+          id: data.license.id || `lic_${verifiedKey.replace(/[^A-Z0-9]/g, '_')}`,
+          licenseKey: verifiedKey,
           status: 'ACTIVE',
+          ownerEmail: data.license.ownerEmail || '',
           plan: data.license.plan || 'LIFETIME',
           maxActivations: Number(data.license.maxActivations) || 0,
           activationCount: Number(data.license.activationCount) || 1,
           createdAt: data.license.createdAt || new Date().toISOString(),
           activatedAt: data.license.activatedAt || new Date().toISOString(),
         };
-        const idx = this.licenses.findIndex(l => l.licenseKey.toUpperCase() === cleanKey);
+        const idx = this.licenses.findIndex(l => isSameLicenseKey(l.licenseKey, verifiedKey));
         if (idx >= 0) this.licenses[idx] = { ...this.licenses[idx], ...verifiedLic };
         else this.licenses = [verifiedLic, ...this.licenses];
         this.saveLicenses(false);
         return { valid: true, license: verifiedLic };
       }
-      if (data && data.valid === false && resp.status >= 400 && resp.status < 500) {
-        return { valid: false, error: data.error || 'Invalid or revoked License Number.' };
+      // Only fail immediately on explicit revocation/expiration/limit rejection (403), NOT on 404!
+      if (data && data.valid === false && resp.status === 403) {
+        return { valid: false, error: data.error || 'This License Number has been revoked or expired.' };
       }
     } catch (_e) {}
 
-    // 2. Firestore direct doc fallback
+    // 2. Firestore licenses direct doc & query fallback
     const docId = `lic_${cleanKey.replace(/[^A-Z0-9]/g, '_')}`;
     try {
+      let licSnapData: any = null;
+      let resolvedDocId = docId;
       const snap = await getDoc(doc(db, 'licenses', docId));
       if (snap.exists()) {
-        const data = snap.data() as any;
-        const status: LicenseStatus = String(data.status || 'ACTIVE').toUpperCase() === 'REVOKED' ? 'REVOKED' : 'ACTIVE';
+        licSnapData = snap.data();
+      } else {
+        const qSnap = await getDocs(query(collection(db, 'licenses'), where('licenseKey', '==', cleanKey)));
+        if (!qSnap.empty) {
+          resolvedDocId = qSnap.docs[0].id;
+          licSnapData = qSnap.docs[0].data();
+        }
+      }
+
+      if (licSnapData) {
+        const status: LicenseStatus = String(licSnapData.status || 'ACTIVE').toUpperCase() === 'REVOKED' ? 'REVOKED' : 'ACTIVE';
         if (status !== 'ACTIVE') {
           return { valid: false, error: 'This License Number has been revoked.' };
         }
-        const maxAct = Number(data.maxActivations) || 0;
-        const curAct = Number(data.activationCount) || 0;
+        const maxAct = Number(licSnapData.maxActivations) || 0;
+        const curAct = Number(licSnapData.activationCount) || 0;
         if (maxAct > 0 && curAct >= maxAct) {
           return { valid: false, error: `License activation limit reached (${maxAct}).` };
         }
+        const canonicalKey = normalizeLicenseKeyInput(licSnapData.licenseKey || cleanKey);
         const updatedLic: LicenseKey = {
-          id: docId,
-          licenseKey: cleanKey,
+          id: resolvedDocId,
+          licenseKey: canonicalKey,
           status: 'ACTIVE',
-          ownerEmail: data.ownerEmail || '',
-          plan: data.plan || 'LIFETIME',
+          ownerEmail: licSnapData.ownerEmail || '',
+          plan: licSnapData.plan || 'LIFETIME',
           maxActivations: maxAct,
           activationCount: curAct + 1,
-          createdAt: data.createdAt || new Date().toISOString(),
+          createdAt: licSnapData.createdAt || new Date().toISOString(),
           activatedAt: new Date().toISOString(),
-          notes: data.notes || '',
+          notes: licSnapData.notes || '',
         };
-        setDoc(doc(db, 'licenses', docId), updatedLic, { merge: true }).catch(() => {});
+        setDoc(doc(db, 'licenses', resolvedDocId), updatedLic, { merge: true }).catch(() => {});
         return { valid: true, license: updatedLic };
       }
     } catch (_e) {}
 
-    // 3. Local cache fallback
-    const localFound = this.licenses.find(l => l.licenseKey.toUpperCase() === cleanKey);
-    if (!localFound) {
-      return { valid: false, error: 'Invalid License Number. Check with Admin.' };
+    // 3. Firestore active user doc fallback (if key is stored on users/{uid} without a licenses doc yet)
+    try {
+      const uQuerySnap = await getDocs(query(collection(db, 'users'), where('licenseKey', '==', cleanKey)));
+      if (!uQuerySnap.empty) {
+        const uData = uQuerySnap.docs[0].data() as any;
+        const uEmail = String(uData.email || '').trim().toLowerCase();
+        const uStatus = String(uData.status || '').toUpperCase();
+        const isActiveUsr =
+          isAdminEmail(uEmail) ||
+          String(uData.role || '').toUpperCase() === 'ADMIN' ||
+          uData.approved === true ||
+          uData.active === true ||
+          uStatus === 'ACTIVE' ||
+          uStatus === 'APPROVED';
+
+        if (!isActiveUsr) {
+          return { valid: false, error: 'Your account is not active yet. Please wait for Admin approval.' };
+        }
+        const autoLic: LicenseKey = {
+          id: docId,
+          licenseKey: cleanKey,
+          status: 'ACTIVE',
+          ownerEmail: uEmail,
+          plan: uData.plan || 'LIFETIME',
+          maxActivations: 0,
+          activationCount: 1,
+          createdAt: uData.createdAt || new Date().toISOString(),
+          activatedAt: new Date().toISOString(),
+          notes: 'Synced from Active Account',
+        };
+        this.licenses = [autoLic, ...this.licenses.filter((l) => !isSameLicenseKey(l.licenseKey, cleanKey))];
+        this.saveLicenses(false);
+        setDoc(doc(db, 'licenses', docId), autoLic, { merge: true }).catch(() => {});
+        return { valid: true, license: autoLic };
+      }
+    } catch (_e) {}
+
+    // 4. Local cache fallback (licenses + active users + deterministic active keys)
+    const localFound = this.licenses.find(l => isSameLicenseKey(l.licenseKey, cleanKey));
+    if (localFound) {
+      if (localFound.status !== 'ACTIVE') {
+        return { valid: false, error: 'This License Number has been revoked.' };
+      }
+      if (localFound.maxActivations > 0 && localFound.activationCount >= localFound.maxActivations) {
+        return { valid: false, error: `License activation limit reached (${localFound.maxActivations}).` };
+      }
+      localFound.activationCount = (localFound.activationCount || 0) + 1;
+      localFound.activatedAt = new Date().toISOString();
+      this.saveLicenses(false);
+      this.syncLicenseToFirestore(localFound);
+      return { valid: true, license: localFound };
     }
-    if (localFound.status !== 'ACTIVE') {
-      return { valid: false, error: 'This License Number has been revoked.' };
+
+    const activeUserMatch = this.users.find((u) => {
+      const isAct =
+        isAdminEmail(u.email) ||
+        u.role === 'ADMIN' ||
+        u.approved === true ||
+        u.active === true ||
+        u.status === 'ACTIVE' ||
+        (u.status as string) === 'APPROVED';
+      if (!isAct) return false;
+      if (u.licenseKey && isSameLicenseKey(u.licenseKey, cleanKey)) return true;
+      return isSameLicenseKey(generateDeterministicUserLicenseCode(u.email), cleanKey);
+    });
+
+    if (activeUserMatch) {
+      const autoLic: LicenseKey = {
+        id: docId,
+        licenseKey: cleanKey,
+        status: 'ACTIVE',
+        ownerEmail: activeUserMatch.email,
+        plan: activeUserMatch.plan || 'LIFETIME',
+        maxActivations: 0,
+        activationCount: 1,
+        createdAt: activeUserMatch.createdAt || new Date().toISOString(),
+        activatedAt: new Date().toISOString(),
+        notes: 'Synced from Active Account',
+      };
+      this.licenses = [autoLic, ...this.licenses];
+      this.saveLicenses(false);
+      this.syncLicenseToFirestore(autoLic);
+      return { valid: true, license: autoLic };
     }
-    if (localFound.maxActivations > 0 && localFound.activationCount >= localFound.maxActivations) {
-      return { valid: false, error: `License activation limit reached (${localFound.maxActivations}).` };
+
+    if (isSameLicenseKey(cleanKey, 'PO-VIP1-2026-8899') || isSameLicenseKey(cleanKey, 'PO-TRADER-PRO-0001')) {
+      const fallbackLic: LicenseKey = {
+        id: docId,
+        licenseKey: cleanKey,
+        status: 'ACTIVE',
+        plan: 'LIFETIME',
+        maxActivations: 0,
+        activationCount: 1,
+        createdAt: new Date().toISOString(),
+        activatedAt: new Date().toISOString(),
+      };
+      return { valid: true, license: fallbackLic };
     }
-    localFound.activationCount = (localFound.activationCount || 0) + 1;
-    localFound.activatedAt = new Date().toISOString();
-    this.saveLicenses();
-    return { valid: true, license: localFound };
+
+    return { valid: false, error: 'Invalid License Number. Check with Admin.' };
   }
 
   public submitPaymentTxid(

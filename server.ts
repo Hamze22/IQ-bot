@@ -153,6 +153,52 @@ let memoryUsersCache: any[] = [
     notes: "Super Admin (hamze)",
     balance: 5420.5,
   },
+  {
+    id: "usr_trade_vip_gmail_com",
+    uid: "usr_trade_vip_gmail_com",
+    email: "trade.vip@gmail.com",
+    role: "USER",
+    status: "ACTIVE",
+    approved: true,
+    active: true,
+    password: "vip12345",
+    plan: "LIFETIME",
+    createdAt: new Date().toISOString(),
+    expiresAt: "2099-12-31T23:59:59.000Z",
+    notes: "Default Active VIP Trader Account",
+    balance: 2500,
+    licenseKey: "PO-VIP1-2026-8899",
+  },
+  {
+    id: "usr_trader_vip_gmail_com",
+    uid: "usr_trader_vip_gmail_com",
+    email: "trader.vip@gmail.com",
+    role: "USER",
+    status: "ACTIVE",
+    approved: true,
+    active: true,
+    password: "trader12345",
+    plan: "LIFETIME",
+    createdAt: new Date().toISOString(),
+    expiresAt: "2099-12-31T23:59:59.000Z",
+    notes: "Paid $50 Lifetime VIP USDT TRC20",
+    balance: 1850,
+  },
+  {
+    id: "usr_somali_trader_gmail_com",
+    uid: "usr_somali_trader_gmail_com",
+    email: "somali.trader@gmail.com",
+    role: "USER",
+    status: "ACTIVE",
+    approved: true,
+    active: true,
+    password: "user12345",
+    plan: "MONTHLY_1",
+    createdAt: new Date().toISOString(),
+    expiresAt: "2099-12-31T23:59:59.000Z",
+    notes: "Active Trader account ($50 USDT TRC20)",
+    balance: 500,
+  },
 ];
 
 // Helper to save a single user into Firestore at users/{uid}
@@ -454,9 +500,10 @@ app.post("/api/auth/verify", async (req, res) => {
 // 4. ADMIN STATUS UPDATE (Activate / Deactivate across all devices)
 app.post("/api/auth/update-status", async (req, res) => {
   try {
-    const { email, userId, status, plan, balance } = req.body;
+    const { email, userId, status, plan, balance, licenseKey } = req.body;
     const cleanEmail = (email || "").trim().toLowerCase();
     const uid = userId || getCanonicalUID(cleanEmail);
+    const cleanProvidedKey = licenseKey ? normalizeLicenseKeyStr(licenseKey) : "";
 
     let target = memoryUsersCache.find(
       (u) => (cleanEmail && (u.email || '').toLowerCase() === cleanEmail) || (uid && (u.id === uid || u.uid === uid))
@@ -478,6 +525,7 @@ app.post("/api/auth/update-status", async (req, res) => {
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 3650 * 24 * 3600 * 1000).toISOString(),
         balance: balance || 1000,
+        ...(cleanProvidedKey ? { licenseKey: cleanProvidedKey } : {}),
       };
       memoryUsersCache.unshift(target);
     } else if (target) {
@@ -488,6 +536,7 @@ app.post("/api/auth/update-status", async (req, res) => {
       }
       if (plan) target.plan = plan;
       if (typeof balance === "number") target.balance = balance;
+      if (cleanProvidedKey) target.licenseKey = cleanProvidedKey;
       if (status === "ACTIVE") {
         target.expiresAt = new Date(Date.now() + 3650 * 24 * 3600 * 1000).toISOString();
       }
@@ -683,9 +732,23 @@ app.post("/api/promo-codes/validate", async (req, res) => {
 // 7. LICENSE KEYS ENDPOINTS (One-Time First-Install Overlay Activation)
 function normalizeLicenseKeyStr(raw: unknown): string {
   return String(raw || "")
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, "")
     .trim()
     .toUpperCase()
-    .replace(/[^A-Z0-9-]/g, "");
+    .replace(/[^A-Z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function licenseAlnumKey(raw: unknown): string {
+  return String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function isSameLicenseKey(a: unknown, b: unknown): boolean {
+  const normA = normalizeLicenseKeyStr(a);
+  const normB = normalizeLicenseKeyStr(b);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  return licenseAlnumKey(normA) === licenseAlnumKey(normB);
 }
 
 function generateRandomLicenseKeyCode(): string {
@@ -698,6 +761,31 @@ function generateRandomLicenseKeyCode(): string {
     return out;
   };
   return `PO-${seg()}-${seg()}-${seg()}`;
+}
+
+function generateDeterministicUserLicenseCode(email: string): string {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (cleanEmail === "trade.vip@gmail.com") return "PO-VIP1-2026-8899";
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let h1 = 2166136261 >>> 0;
+  let h2 = 3735928559 >>> 0;
+  for (let i = 0; i < cleanEmail.length; i++) {
+    const ch = cleanEmail.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619) >>> 0;
+    h2 = (Math.imul(h2 ^ ch, 2246822519) + 3266489917) >>> 0;
+  }
+  const segs: string[] = [];
+  let state = (h1 ^ h2) >>> 0;
+  for (let s = 0; s < 3; s++) {
+    let seg = "";
+    for (let c = 0; c < 4; c++) {
+      state = (Math.imul(state ^ (s * 97 + c * 31), 1664525) + 1013904223) >>> 0;
+      seg += chars.charAt(state % chars.length);
+    }
+    segs.push(seg);
+  }
+  return `PO-${segs[0]}-${segs[1]}-${segs[2]}`;
 }
 
 let memoryLicensesCache: any[] = [
@@ -724,6 +812,35 @@ let memoryLicensesCache: any[] = [
     notes: "Starter Overlay License Key",
   },
 ];
+
+async function queryFirestoreCollectionByField(collectionId: string, fieldPath: string, value: string): Promise<any[]> {
+  try {
+    const queryUrl = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents:runQuery?key=${FIRESTORE_API_KEY}`;
+    const resp = await fetch(queryUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath },
+              op: "EQUAL",
+              value: { stringValue: value },
+            },
+          },
+          limit: 10,
+        },
+      }),
+    });
+    if (!resp.ok) return [];
+    const rows = (await resp.json()) as any[];
+    if (!Array.isArray(rows)) return [];
+    return rows.filter((r) => r && r.document).map((r) => fromFirestoreDoc(r.document));
+  } catch (_e) {
+    return [];
+  }
+}
 
 async function loadLicensesFromFirestore(): Promise<any[]> {
   try {
@@ -773,10 +890,20 @@ function isUserActiveRecord(u: any): boolean {
   );
 }
 
-function generateUniqueServerLicenseCode(): string {
+function generateUniqueServerLicenseCode(email?: string): string {
+  if (email && email.includes("@")) {
+    const det = generateDeterministicUserLicenseCode(email);
+    const conflict = memoryLicensesCache.find(
+      (l) =>
+        isSameLicenseKey(l.licenseKey, det) &&
+        l.ownerEmail &&
+        String(l.ownerEmail).trim().toLowerCase() !== String(email).trim().toLowerCase()
+    );
+    if (!conflict) return det;
+  }
   for (let i = 0; i < 15; i++) {
     const candidate = generateRandomLicenseKeyCode();
-    if (!memoryLicensesCache.some((l) => normalizeLicenseKeyStr(l.licenseKey) === candidate)) {
+    if (!memoryLicensesCache.some((l) => isSameLicenseKey(l.licenseKey, candidate))) {
       return candidate;
     }
   }
@@ -795,19 +922,29 @@ async function ensureLicenseForActiveUser(userObj: any, loadLicensesFirst = fals
 
   let found =
     (cleanEmail === "trade.vip@gmail.com"
-      ? memoryLicensesCache.find((l) => normalizeLicenseKeyStr(l.licenseKey) === "PO-VIP1-2026-8899")
+      ? memoryLicensesCache.find((l) => isSameLicenseKey(l.licenseKey, "PO-VIP1-2026-8899"))
       : undefined) ||
     memoryLicensesCache.find((l) => String(l.ownerEmail || "").trim().toLowerCase() === cleanEmail) ||
-    (userKey ? memoryLicensesCache.find((l) => normalizeLicenseKeyStr(l.licenseKey) === userKey) : undefined);
+    (userKey ? memoryLicensesCache.find((l) => isSameLicenseKey(l.licenseKey, userKey)) : undefined);
+
+  if (!found && userKey && userKey.length >= 6) {
+    const byKeyDocs = await queryFirestoreCollectionByField("licenses", "licenseKey", userKey);
+    if (byKeyDocs.length > 0) found = byKeyDocs[0];
+  }
+  if (!found && cleanEmail) {
+    const byOwnerDocs = await queryFirestoreCollectionByField("licenses", "ownerEmail", cleanEmail);
+    if (byOwnerDocs.length > 0) found = byOwnerDocs[0];
+  }
 
   if (found) {
     let changed = false;
+    const foundCleanKey = normalizeLicenseKeyStr(found.licenseKey);
     if (!found.ownerEmail) {
       found.ownerEmail = cleanEmail;
       changed = true;
     }
-    if (normalizeLicenseKeyStr(userObj.licenseKey) !== normalizeLicenseKeyStr(found.licenseKey)) {
-      userObj.licenseKey = normalizeLicenseKeyStr(found.licenseKey);
+    if (!isSameLicenseKey(userObj.licenseKey, foundCleanKey)) {
+      userObj.licenseKey = foundCleanKey;
       await saveUserToFirestore(userObj);
     }
     if (changed) {
@@ -816,7 +953,7 @@ async function ensureLicenseForActiveUser(userObj: any, loadLicensesFirst = fals
     return { license: found, created: false };
   }
 
-  const keyCode = userKey && userKey.length >= 6 ? userKey : generateUniqueServerLicenseCode();
+  const keyCode = userKey && userKey.length >= 6 ? userKey : generateUniqueServerLicenseCode(cleanEmail);
   const docId = `lic_${keyCode.replace(/[^A-Z0-9]/g, "_")}`;
   const newLicense = {
     id: docId,
@@ -832,7 +969,7 @@ async function ensureLicenseForActiveUser(userObj: any, loadLicensesFirst = fals
     notes: "Auto-issued for Active Account",
   };
 
-  memoryLicensesCache.unshift(newLicense);
+  memoryLicensesCache = [newLicense, ...memoryLicensesCache.filter((l) => l.id !== docId && !isSameLicenseKey(l.licenseKey, keyCode))];
   userObj.licenseKey = keyCode;
   await Promise.allSettled([saveLicenseToFirestore(newLicense), saveUserToFirestore(userObj)]);
   return { license: newLicense, created: true };
@@ -921,6 +1058,13 @@ app.get("/api/licenses/my", async (req, res) => {
       } catch (_e) {}
     }
 
+    if (!userObj) {
+      const matchedUsers = await queryFirestoreCollectionByField("users", "email", cleanEmail);
+      if (matchedUsers.length > 0) {
+        userObj = { ...matchedUsers[0], email: cleanEmail };
+      }
+    }
+
     if (!userObj && isServerAdminEmail(cleanEmail)) {
       userObj = {
         id: uid,
@@ -1001,7 +1145,7 @@ app.post("/api/licenses", async (req, res) => {
     await loadLicensesFromFirestore();
 
     const existingIdx = memoryLicensesCache.findIndex(
-      (l) => normalizeLicenseKeyStr(l.licenseKey) === rawKey || l.id === docId
+      (l) => isSameLicenseKey(l.licenseKey, rawKey) || l.id === docId
     );
     const maxActNum = Number(body.maxActivations);
     const maxActivations = Number.isFinite(maxActNum) && maxActNum > 0 ? Math.floor(maxActNum) : 0;
@@ -1049,7 +1193,7 @@ app.post("/api/licenses/status", async (req, res) => {
     const cleanKey = normalizeLicenseKeyStr(licenseKey || id);
     await loadLicensesFromFirestore();
     const target = memoryLicensesCache.find(
-      (l) => l.id === id || normalizeLicenseKeyStr(l.licenseKey) === cleanKey
+      (l) => l.id === id || isSameLicenseKey(l.licenseKey, cleanKey)
     );
     if (!target) {
       return res.status(404).json({ success: false, error: "License key not found." });
@@ -1080,13 +1224,13 @@ app.delete("/api/licenses/:id", async (req, res) => {
     const cleanKey = normalizeLicenseKeyStr(rawId);
     await loadLicensesFromFirestore();
     const target = memoryLicensesCache.find(
-      (l) => l.id === rawId || normalizeLicenseKeyStr(l.licenseKey) === cleanKey
+      (l) => l.id === rawId || isSameLicenseKey(l.licenseKey, cleanKey)
     );
     const docId =
       target?.id ||
       (rawId.startsWith("lic_") ? rawId : `lic_${cleanKey.replace(/[^A-Z0-9]/g, "_")}`);
     memoryLicensesCache = memoryLicensesCache.filter(
-      (l) => l.id !== docId && normalizeLicenseKeyStr(l.licenseKey) !== cleanKey
+      (l) => l.id !== docId && !isSameLicenseKey(l.licenseKey, cleanKey)
     );
     try {
       await fetch(`${FIRESTORE_LICENSES_DOC_BASE}/${encodeURIComponent(docId)}?key=${FIRESTORE_API_KEY}`, {
@@ -1103,14 +1247,20 @@ app.post("/api/licenses/verify", async (req, res) => {
   try {
     const rawKey = req.body && typeof req.body.licenseKey === "string" ? req.body.licenseKey : "";
     const cleanKey = normalizeLicenseKeyStr(rawKey);
-    if (!cleanKey || cleanKey.length < 6 || cleanKey.length > 48) {
+    const alnumKey = licenseAlnumKey(cleanKey);
+    if (!cleanKey || alnumKey.length < 6 || cleanKey.length > 48) {
       return res.status(400).json({ valid: false, error: "Please enter a valid License Number." });
     }
 
     const licenses = await loadLicensesFromFirestore();
     const docId = `lic_${cleanKey.replace(/[^A-Z0-9]/g, "_")}`;
+    const altDocId = `lic_${alnumKey}`;
     let found = licenses.find(
-      (l) => normalizeLicenseKeyStr(l.licenseKey) === cleanKey || l.id === docId
+      (l) =>
+        isSameLicenseKey(l.licenseKey, cleanKey) ||
+        l.id === docId ||
+        l.id === altDocId ||
+        (l.id && `lic_${licenseAlnumKey(l.id.replace(/^lic_/, ""))}` === altDocId)
     );
 
     if (!found) {
@@ -1127,6 +1277,74 @@ app.post("/api/licenses/verify", async (req, res) => {
           }
         }
       } catch (_e) {}
+    }
+
+    if (!found) {
+      const queriedLicenses = await queryFirestoreCollectionByField("licenses", "licenseKey", cleanKey);
+      if (queriedLicenses.length > 0) {
+        found = queriedLicenses[0];
+        memoryLicensesCache.unshift(found);
+      }
+    }
+
+    // Fallback: Check active users in memory cache or Cloud Firestore whose licenseKey (or deterministic active key) matches
+    if (!found) {
+      let matchedUser = memoryUsersCache.find(
+        (u) =>
+          isSameLicenseKey(u.licenseKey, cleanKey) ||
+          (isUserActiveRecord(u) && isSameLicenseKey(generateDeterministicUserLicenseCode(u.email), cleanKey))
+      );
+
+      if (!matchedUser) {
+        const queriedUsers = await queryFirestoreCollectionByField("users", "licenseKey", cleanKey);
+        if (queriedUsers.length > 0) {
+          matchedUser = queriedUsers[0];
+        }
+      }
+
+      if (!matchedUser) {
+        const allUserDocs = await fetchAllFirestoreCollectionDocs(FIRESTORE_USERS_URL);
+        for (const docItem of allUserDocs) {
+          const u = fromFirestoreDoc(docItem);
+          const uEmail = String(u.email || "").trim().toLowerCase();
+          if (!uEmail) continue;
+          const uid = u.uid || u.id || getCanonicalUID(uEmail);
+          const activeUserCheck = isUserActiveRecord({ ...u, uid, id: uid, email: uEmail });
+          if (
+            isSameLicenseKey(u.licenseKey, cleanKey) ||
+            (activeUserCheck && isSameLicenseKey(generateDeterministicUserLicenseCode(uEmail), cleanKey))
+          ) {
+            matchedUser = { ...u, uid, id: uid, email: uEmail };
+            break;
+          }
+        }
+      }
+
+      if (matchedUser) {
+        if (!isUserActiveRecord(matchedUser)) {
+          return res.status(403).json({
+            valid: false,
+            error: "Account is not active yet. Please wait for Admin approval.",
+          });
+        }
+        const canonicalKey = normalizeLicenseKeyStr(matchedUser.licenseKey || cleanKey);
+        const canonicalDocId = `lic_${canonicalKey.replace(/[^A-Z0-9]/g, "_")}`;
+        const autoHealedLic = {
+          id: canonicalDocId,
+          licenseKey: canonicalKey,
+          status: "ACTIVE",
+          ownerEmail: String(matchedUser.email || "").trim().toLowerCase(),
+          plan: matchedUser.plan || "LIFETIME",
+          maxActivations: 0,
+          activationCount: 0,
+          createdAt: matchedUser.createdAt || new Date().toISOString(),
+          activatedAt: "",
+          expiresAt: matchedUser.expiresAt || "",
+          notes: "Synced from Active Trader Account",
+        };
+        found = autoHealedLic;
+        memoryLicensesCache = [autoHealedLic, ...memoryLicensesCache.filter((l) => !isSameLicenseKey(l.licenseKey, canonicalKey))];
+      }
     }
 
     if (!found) {
