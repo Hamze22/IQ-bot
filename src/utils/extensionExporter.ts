@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { EXTENSION_FILES } from '../extensionSource/files';
+import { authService } from '../services/authService';
 
 // Valid 32x32 PNG base64 representation for Chrome Extension Icons
 const ICON_BASE64 =
@@ -8,9 +9,64 @@ const ICON_BASE64 =
 export async function downloadExtensionZip() {
   const zip = new JSZip();
 
-  // Add all source files
+  // Ensure every active user has a license key before packaging
+  try {
+    authService.ensureLicensesForAllActiveUsers(false);
+  } catch (_e) {}
+
+  const seedOrigins: string[] = [];
+  try {
+    if (typeof window !== 'undefined' && window.location?.origin?.startsWith('https://')) {
+      seedOrigins.push(window.location.origin);
+    }
+  } catch (_e) {}
+
+  const seedLicenses = authService.getLicenses().map((l) => ({
+    id: l.id,
+    licenseKey: l.licenseKey,
+    status: l.status,
+    ownerEmail: l.ownerEmail || '',
+    plan: l.plan || 'LIFETIME',
+    maxActivations: l.maxActivations || 0,
+    activationCount: l.activationCount || 0,
+    expiresAt: l.expiresAt || '',
+  }));
+
+  const seedUsers = authService
+    .getUsers()
+    .filter((u) => u && u.email && (u.status === 'ACTIVE' || u.approved || u.active || u.role === 'ADMIN'))
+    .map((u) => ({
+      id: u.id,
+      uid: u.uid,
+      email: u.email,
+      role: u.role,
+      status: u.status,
+      approved: !!u.approved,
+      active: !!u.active,
+      plan: u.plan || 'LIFETIME',
+      licenseKey: u.licenseKey || '',
+      expiresAt: u.expiresAt || '',
+    }));
+
+  // Add all source files (with active licenses/users snapshot embedded into content.js & popup.js)
   EXTENSION_FILES.forEach((file) => {
-    zip.file(file.name, file.content);
+    let content = file.content;
+    if (file.name === 'content.js' || file.name === 'popup.js') {
+      content = content
+        .replace(
+          '/*__PO_SEED_API_ORIGINS__*/[]/*__END_PO_SEED_API_ORIGINS__*/',
+          JSON.stringify(seedOrigins)
+        )
+        .replace(
+          '/*__PO_SEED_LICENSES__*/[]/*__END_PO_SEED_LICENSES__*/',
+          JSON.stringify(seedLicenses)
+        )
+        .replace(
+          '/*__PO_SEED_USERS__*/[]/*__END_PO_SEED_USERS__*/',
+          JSON.stringify(seedUsers)
+        );
+    }
+    zip.file(file.name, content);
   });
 
   // Create icons folder with valid PNG icon files

@@ -53,11 +53,12 @@ export function normalizeLicenseKeyInput(raw: unknown): string {
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/^-+|-+$/g, '')
+    .replace(/^P0-/, 'PO-');
 }
 
 function licenseAlnumOnly(raw: unknown): string {
-  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^P0/, 'PO');
 }
 
 function isSameLicenseKey(a: unknown, b: unknown): boolean {
@@ -1880,20 +1881,40 @@ class AuthService {
       }
     } catch (_e) {}
 
-    // 2. Firestore licenses direct doc & query fallback
+    // 2. Firestore licenses direct doc, query & index-free collection fallback
     const docId = `lic_${cleanKey.replace(/[^A-Z0-9]/g, '_')}`;
     try {
       let licSnapData: any = null;
       let resolvedDocId = docId;
-      const snap = await getDoc(doc(db, 'licenses', docId));
-      if (snap.exists()) {
-        licSnapData = snap.data();
-      } else {
-        const qSnap = await getDocs(query(collection(db, 'licenses'), where('licenseKey', '==', cleanKey)));
-        if (!qSnap.empty) {
-          resolvedDocId = qSnap.docs[0].id;
-          licSnapData = qSnap.docs[0].data();
+      try {
+        const snap = await getDoc(doc(db, 'licenses', docId));
+        if (snap.exists()) {
+          licSnapData = snap.data();
         }
+      } catch (_e) {}
+
+      if (!licSnapData) {
+        try {
+          const qSnap = await getDocs(query(collection(db, 'licenses'), where('licenseKey', '==', cleanKey)));
+          if (!qSnap.empty) {
+            resolvedDocId = qSnap.docs[0].id;
+            licSnapData = qSnap.docs[0].data();
+          }
+        } catch (_e) {}
+      }
+
+      if (!licSnapData) {
+        try {
+          const allLicSnap = await getDocs(collection(db, 'licenses'));
+          for (const d of allLicSnap.docs) {
+            const data = d.data();
+            if (isSameLicenseKey(data?.licenseKey, cleanKey) || isSameLicenseKey(d.id.replace(/^lic_/, ''), cleanKey)) {
+              resolvedDocId = d.id;
+              licSnapData = data;
+              break;
+            }
+          }
+        } catch (_e) {}
       }
 
       if (licSnapData) {
@@ -1924,11 +1945,44 @@ class AuthService {
       }
     } catch (_e) {}
 
-    // 3. Firestore active user doc fallback (if key is stored on users/{uid} without a licenses doc yet)
+    // 3. Firestore active user doc fallback (query + index-free collection scan)
     try {
-      const uQuerySnap = await getDocs(query(collection(db, 'users'), where('licenseKey', '==', cleanKey)));
-      if (!uQuerySnap.empty) {
-        const uData = uQuerySnap.docs[0].data() as any;
+      let matchedUData: any = null;
+      try {
+        const uQuerySnap = await getDocs(query(collection(db, 'users'), where('licenseKey', '==', cleanKey)));
+        if (!uQuerySnap.empty) {
+          matchedUData = uQuerySnap.docs[0].data();
+        }
+      } catch (_e) {}
+
+      if (!matchedUData) {
+        try {
+          const allUsersSnap = await getDocs(collection(db, 'users'));
+          for (const d of allUsersSnap.docs) {
+            const uData = d.data() as any;
+            const uEmail = String(uData?.email || '').trim().toLowerCase();
+            if (!uEmail) continue;
+            const uStatus = String(uData.status || '').toUpperCase();
+            const isActUsr =
+              isAdminEmail(uEmail) ||
+              String(uData.role || '').toUpperCase() === 'ADMIN' ||
+              uData.approved === true ||
+              uData.active === true ||
+              uStatus === 'ACTIVE' ||
+              uStatus === 'APPROVED';
+            if (
+              isSameLicenseKey(uData.licenseKey, cleanKey) ||
+              (isActUsr && isSameLicenseKey(generateDeterministicUserLicenseCode(uEmail), cleanKey))
+            ) {
+              matchedUData = uData;
+              break;
+            }
+          }
+        } catch (_e) {}
+      }
+
+      if (matchedUData) {
+        const uData = matchedUData;
         const uEmail = String(uData.email || '').trim().toLowerCase();
         const uStatus = String(uData.status || '').toUpperCase();
         const isActiveUsr =

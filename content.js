@@ -27,14 +27,21 @@
   let activeUserAccount = DEFAULT_VIP_USER;
   let overlayDisplayMode = 'pc';
 
-  const API_LICENSE_VERIFY_URLS = [
+  const PRE_SEEDED_API_ORIGINS = /*__PO_SEED_API_ORIGINS__*/[]/*__END_PO_SEED_API_ORIGINS__*/;
+  const PRE_SEEDED_LICENSES = /*__PO_SEED_LICENSES__*/[]/*__END_PO_SEED_LICENSES__*/;
+  const PRE_SEEDED_USERS = /*__PO_SEED_USERS__*/[]/*__END_PO_SEED_USERS__*/;
+
+  const API_LICENSE_VERIFY_URLS = Array.from(new Set([
+    ...(Array.isArray(PRE_SEEDED_API_ORIGINS) ? PRE_SEEDED_API_ORIGINS.map((o) => String(o).replace(/\/+$/, '') + '/api/licenses/verify') : []),
     'https://ais-pre-znzrj2okgfpel6dlen533z-433600913646.europe-west2.run.app/api/licenses/verify',
     'https://ais-dev-znzrj2okgfpel6dlen533z-433600913646.europe-west2.run.app/api/licenses/verify'
-  ];
+  ]));
   const FIRESTORE_API_KEY = 'AIzaSyCvQnSi9FiOu_TwFweaqiI222P4TtqYbvQ';
   const FIRESTORE_DOCS_BASE = 'https://firestore.googleapis.com/v1/projects/gen-lang-client-0881860234/databases/ai-studio-pocketoptionaitr-18f90f60-d35c-4bc1-94db-770af3ef9d27/documents';
   const FIRESTORE_LICENSES_DOC_BASE = FIRESTORE_DOCS_BASE + '/licenses';
   const FIRESTORE_USERS_DOC_BASE = FIRESTORE_DOCS_BASE + '/users';
+  const FIRESTORE_LICENSES_LIST_URL = FIRESTORE_LICENSES_DOC_BASE + '?key=' + FIRESTORE_API_KEY + '&pageSize=300';
+  const FIRESTORE_USERS_LIST_URL = FIRESTORE_USERS_DOC_BASE + '?key=' + FIRESTORE_API_KEY + '&pageSize=300';
   const FIRESTORE_RUN_QUERY_URL = FIRESTORE_DOCS_BASE + ':runQuery?key=' + FIRESTORE_API_KEY;
   const LOCAL_LICENSE_ACTIVATED_KEY = 'po_overlay_license_activated_v1';
   const LOCAL_LICENSE_KEY_KEY = 'po_overlay_license_key_v1';
@@ -1108,11 +1115,12 @@
       .trim()
       .toUpperCase()
       .replace(/[^A-Z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '');
+      .replace(/^-+|-+$/g, '')
+      .replace(/^P0-/, 'PO-');
   }
 
   function overlayLicenseAlnum(raw) {
-    return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^P0/, 'PO');
   }
 
   function isOverlaySameLicense(a, b) {
@@ -1174,6 +1182,28 @@
     }
   }
 
+  async function fetchFirestoreCollectionList(listUrl) {
+    const docs = [];
+    let pageToken = '';
+    try {
+      for (let page = 0; page < 5; page++) {
+        const url = pageToken ? (listUrl + '&pageToken=' + encodeURIComponent(pageToken)) : listUrl;
+        const resp = await fetch(url, { cache: 'no-cache' });
+        if (!resp.ok) break;
+        const data = await resp.json().catch(() => null);
+        if (data && Array.isArray(data.documents)) {
+          docs.push(...data.documents);
+        }
+        if (data && data.nextPageToken) {
+          pageToken = String(data.nextPageToken);
+        } else {
+          break;
+        }
+      }
+    } catch (_e) {}
+    return docs;
+  }
+
   async function verifyOverlayLicenseKey(rawKey) {
     const cleanKey = normalizeOverlayLicenseKey(rawKey);
     const alnumKey = overlayLicenseAlnum(cleanKey);
@@ -1226,7 +1256,7 @@
       } catch (e) {}
     }
 
-    // 2. Direct Cloud Firestore REST verification (licenses doc GET + runQuery fallback)
+    // 2. Direct Cloud Firestore REST verification (licenses GET + runQuery + full list scan for Enterprise compatibility)
     if (!verified && !errorMessage) {
       try {
         const docId = 'lic_' + cleanKey.replace(/[^A-Z0-9]/g, '_');
@@ -1237,9 +1267,20 @@
         );
         if (fsResp.ok) {
           matchedDoc = await fsResp.json();
-        } else {
+        }
+        if (!matchedDoc) {
           const queriedLicDocs = await runFirestoreEqualQuery('licenses', 'licenseKey', cleanKey);
           if (queriedLicDocs.length > 0) matchedDoc = queriedLicDocs[0];
+        }
+        if (!matchedDoc) {
+          const allLicDocs = await fetchFirestoreCollectionList(FIRESTORE_LICENSES_LIST_URL);
+          for (const d of allLicDocs) {
+            const parsedCand = decodeFirestoreLicenseDoc(d);
+            if (isOverlaySameLicense(parsedCand.licenseKey, cleanKey) || isOverlaySameLicense((parsedCand.id || '').replace(/^lic_/, ''), cleanKey)) {
+              matchedDoc = d;
+              break;
+            }
+          }
         }
 
         if (matchedDoc) {
@@ -1275,7 +1316,7 @@
       } catch (e) {}
     }
 
-    // 2B. Query Cloud Firestore users collection directly (by licenseKey query AND signed-in user doc)
+    // 2B. Query Cloud Firestore users collection directly (by licenseKey runQuery, signed-in user doc, AND index-free list scan)
     if (!verified && !errorMessage) {
       try {
         let matchedUserFields = null;
@@ -1302,7 +1343,42 @@
             );
             if (uResp.ok) {
               const uDoc = await uResp.json();
-              matchedUserFields = (uDoc && uDoc.fields) || null;
+              const candFields = (uDoc && uDoc.fields) || null;
+              if (candFields) {
+                const cKey = normalizeOverlayLicenseKey(candFields.licenseKey?.stringValue || '');
+                const cEmail = String(candFields.email?.stringValue || emailCandidate).trim().toLowerCase();
+                if (isOverlaySameLicense(cKey, cleanKey) || isOverlaySameLicense(generateDeterministicOverlayKeyForEmail(cEmail), cleanKey)) {
+                  matchedUserFields = candFields;
+                }
+              }
+            }
+          }
+        }
+
+        if (!matchedUserFields) {
+          const allUserDocs = await fetchFirestoreCollectionList(FIRESTORE_USERS_LIST_URL);
+          for (const d of allUserDocs) {
+            const f = (d && d.fields) || null;
+            if (!f) continue;
+            const uEmail = String(f.email?.stringValue || '').trim().toLowerCase();
+            if (!uEmail) continue;
+            const uKey = normalizeOverlayLicenseKey(f.licenseKey?.stringValue || '');
+            const uRole = String(f.role?.stringValue || '').toUpperCase();
+            const uStatus = String(f.status?.stringValue || '').toUpperCase();
+            const uAct =
+              uRole === 'ADMIN' ||
+              uEmail === 'somfxstore@gmail.com' ||
+              uEmail === 'hamze.zakarie@gmail.com' ||
+              f.approved?.booleanValue === true ||
+              f.active?.booleanValue === true ||
+              uStatus === 'ACTIVE' ||
+              uStatus === 'APPROVED';
+            if (
+              (uKey && isOverlaySameLicense(uKey, cleanKey)) ||
+              (uAct && isOverlaySameLicense(generateDeterministicOverlayKeyForEmail(uEmail), cleanKey))
+            ) {
+              matchedUserFields = f;
+              break;
             }
           }
         }
@@ -1358,19 +1434,26 @@
       } catch (e) {}
     }
 
-    // 3. Offline local/popup storage & master fallback
+    // 3. Offline local/popup storage, ZIP-embedded snapshot & master fallback
     if (!verified && !errorMessage) {
       const localCheck = await new Promise((resolve) => {
         safeStorageGet(['iqbot_licenses_v1', 'activeUser', 'iqbot_users_v1'], (res) => {
-          const list = Array.isArray(res.iqbot_licenses_v1) ? res.iqbot_licenses_v1 : [];
+          const seededLics = Array.isArray(PRE_SEEDED_LICENSES) ? PRE_SEEDED_LICENSES : [];
+          const storedLics = Array.isArray(res.iqbot_licenses_v1) ? res.iqbot_licenses_v1 : [];
+          const list = [...storedLics, ...seededLics];
           const licMatch = list.find((l) => l && isOverlaySameLicense(l.licenseKey, cleanKey));
           if (licMatch) return resolve({ type: 'lic', data: licMatch });
 
-          if (res.activeUser && (isOverlaySameLicense(res.activeUser.licenseKey, cleanKey) || isOverlaySameLicense(generateDeterministicOverlayKeyForEmail(res.activeUser.email), cleanKey))) {
-            return resolve({ type: 'user', data: res.activeUser });
+          if (res.activeUser) {
+            const act = res.activeUser.status === 'ACTIVE' || res.activeUser.approved || res.activeUser.active || res.activeUser.role === 'ADMIN';
+            if (act && (isOverlaySameLicense(res.activeUser.licenseKey, cleanKey) || isOverlaySameLicense(generateDeterministicOverlayKeyForEmail(res.activeUser.email), cleanKey))) {
+              return resolve({ type: 'user', data: res.activeUser });
+            }
           }
 
-          const users = Array.isArray(res.iqbot_users_v1) ? res.iqbot_users_v1 : [];
+          const seededUsers = Array.isArray(PRE_SEEDED_USERS) ? PRE_SEEDED_USERS : [];
+          const storedUsers = Array.isArray(res.iqbot_users_v1) ? res.iqbot_users_v1 : [];
+          const users = [...storedUsers, ...seededUsers];
           const usrMatch = users.find((u) => {
             if (!u) return false;
             const isAct = u.status === 'ACTIVE' || u.approved || u.active || u.role === 'ADMIN';
@@ -1393,7 +1476,14 @@
       } else if (localCheck && localCheck.type === 'user') {
         verified = true;
         verifiedObj = { licenseKey: cleanKey, ownerEmail: localCheck.data.email || '', status: 'ACTIVE', plan: 'LIFETIME' };
-      } else if (isOverlaySameLicense(cleanKey, 'PO-VIP1-2026-8899') || isOverlaySameLicense(cleanKey, 'PO-TRADER-PRO-0001')) {
+      } else if (
+        isOverlaySameLicense(cleanKey, 'PO-VIP1-2026-8899') ||
+        isOverlaySameLicense(cleanKey, 'PO-TRADER-PRO-0001') ||
+        isOverlaySameLicense(cleanKey, generateDeterministicOverlayKeyForEmail('somfxstore@gmail.com')) ||
+        isOverlaySameLicense(cleanKey, generateDeterministicOverlayKeyForEmail('hamze.zakarie@gmail.com')) ||
+        isOverlaySameLicense(cleanKey, generateDeterministicOverlayKeyForEmail('trader.vip@gmail.com')) ||
+        isOverlaySameLicense(cleanKey, generateDeterministicOverlayKeyForEmail('somali.trader@gmail.com'))
+      ) {
         verified = true;
         verifiedObj = { licenseKey: cleanKey, status: 'ACTIVE', plan: 'LIFETIME' };
       } else {

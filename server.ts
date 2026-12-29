@@ -736,11 +736,12 @@ function normalizeLicenseKeyStr(raw: unknown): string {
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/^-+|-+$/g, "")
+    .replace(/^P0-/, "PO-");
 }
 
 function licenseAlnumKey(raw: unknown): string {
-  return String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^P0/, "PO");
 }
 
 function isSameLicenseKey(a: unknown, b: unknown): boolean {

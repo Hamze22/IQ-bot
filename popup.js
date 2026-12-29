@@ -324,8 +324,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   const FIRESTORE_API_KEY = 'AIzaSyCvQnSi9FiOu_TwFweaqiI222P4TtqYbvQ';
   const FIRESTORE_USERS_URL = 'https://firestore.googleapis.com/v1/projects/' + FIRESTORE_PROJECT_ID + '/databases/' + FIRESTORE_DB_ID + '/documents/users';
   const FIRESTORE_USERS_LIST_URL = FIRESTORE_USERS_URL + '?key=' + FIRESTORE_API_KEY + '&pageSize=300';
+  const PRE_SEEDED_API_ORIGINS = /*__PO_SEED_API_ORIGINS__*/[]/*__END_PO_SEED_API_ORIGINS__*/;
+  const PRE_SEEDED_LICENSES = /*__PO_SEED_LICENSES__*/[]/*__END_PO_SEED_LICENSES__*/;
+  const PRE_SEEDED_USERS = /*__PO_SEED_USERS__*/[]/*__END_PO_SEED_USERS__*/;
+
   const API_ORIGIN = (typeof window !== 'undefined' && window.location && window.location.protocol === 'chrome-extension:')
-    ? 'https://ais-pre-znzrj2okgfpel6dlen533z-433600913646.europe-west2.run.app'
+    ? ((Array.isArray(PRE_SEEDED_API_ORIGINS) && PRE_SEEDED_API_ORIGINS[0]) ? String(PRE_SEEDED_API_ORIGINS[0]).replace(/\/+$/, '') : 'https://ais-pre-znzrj2okgfpel6dlen533z-433600913646.europe-west2.run.app')
     : '';
   const SERVER_USERS_URL = API_ORIGIN + '/api/auth/users';
   const SERVER_SYNC_URL = API_ORIGIN + '/api/auth/sync';
@@ -337,7 +341,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const FIRESTORE_LICENSES_URL = 'https://firestore.googleapis.com/v1/projects/' + FIRESTORE_PROJECT_ID + '/databases/' + FIRESTORE_DB_ID + '/documents/licenses';
   const FIRESTORE_LICENSES_LIST_URL = FIRESTORE_LICENSES_URL + '?key=' + FIRESTORE_API_KEY + '&pageSize=300';
 
-  let cachedLicensesList = [];
+  let cachedLicensesList = Array.isArray(PRE_SEEDED_LICENSES) ? [...PRE_SEEDED_LICENSES] : [];
   let popupMaxTradesLimit = 10;
   let popupSessionTradesCount = 0;
 
@@ -576,10 +580,19 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (res?.botStatus) botRunningState = res.botStatus;
       if (res?.botSettings) restoreSettingsUI(res.botSettings);
       if (res?.iqbot_users_v1 && Array.isArray(res.iqbot_users_v1) && res.iqbot_users_v1.length > 0) {
-        cachedUserList = res.iqbot_users_v1;
+        const uMap = new Map();
+        DEFAULT_SEEDED_USERS.forEach(u => u && u.email && uMap.set(u.email.toLowerCase(), u));
+        (Array.isArray(PRE_SEEDED_USERS) ? PRE_SEEDED_USERS : []).forEach(u => u && u.email && uMap.set(u.email.toLowerCase(), u));
+        res.iqbot_users_v1.forEach(u => u && u.email && uMap.set(u.email.toLowerCase(), u));
+        cachedUserList = Array.from(uMap.values());
+      } else if (Array.isArray(PRE_SEEDED_USERS) && PRE_SEEDED_USERS.length > 0) {
+        cachedUserList = [...PRE_SEEDED_USERS];
       }
       if (res?.iqbot_licenses_v1 && Array.isArray(res.iqbot_licenses_v1)) {
-        cachedLicensesList = res.iqbot_licenses_v1;
+        const lMap = new Map();
+        (Array.isArray(PRE_SEEDED_LICENSES) ? PRE_SEEDED_LICENSES : []).forEach(l => l && l.licenseKey && lMap.set(String(l.licenseKey).toUpperCase(), l));
+        res.iqbot_licenses_v1.forEach(l => l && l.licenseKey && lMap.set(String(l.licenseKey).toUpperCase(), l));
+        cachedLicensesList = Array.from(lMap.values());
       }
       if (typeof res?.poMaxTradesLimit === 'number' && res.poMaxTradesLimit >= 0) {
         popupMaxTradesLimit = Math.round(res.poMaxTradesLimit);
@@ -599,7 +612,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (res?.liveAccountType && currentActiveUser) {
         currentActiveUser.accountType = res.liveAccountType;
       }
-      chrome.storage.local.set({ activeUser: currentActiveUser, userEmail: currentActiveUser.email });
+      chrome.storage.local.set({
+        activeUser: currentActiveUser,
+        userEmail: currentActiveUser.email,
+        ...(cachedLicensesList.length > 0 ? { iqbot_licenses_v1: cachedLicensesList } : {}),
+        ...(cachedUserList.length > 0 ? { iqbot_users_v1: cachedUserList } : {})
+      });
       renderLoggedInUI(currentActiveUser);
       updateStatsUI(currentTradeStats);
       triggerBalanceSync(true);
@@ -833,13 +851,23 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   async function refreshAuthState() {
     try {
-      const cloudUsers = await fetchCloudUsers();
+      const [cloudUsers, cloudLics] = await Promise.all([
+        fetchCloudUsers(),
+        fetchCloudLicenses()
+      ]);
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.get(['iqbot_users_v1', 'activeUser', 'liveBalance', 'liveAccountType', 'overlayTradeStats'], async (res) => {
+        chrome.storage.local.get(['iqbot_users_v1', 'iqbot_licenses_v1', 'activeUser', 'liveBalance', 'liveAccountType', 'overlayTradeStats'], async (res) => {
           const map = new Map();
           DEFAULT_SEEDED_USERS.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
+          (Array.isArray(PRE_SEEDED_USERS) ? PRE_SEEDED_USERS : []).forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
           (res?.iqbot_users_v1 || []).forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
           cloudUsers.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
+
+          const licMap = new Map();
+          (Array.isArray(PRE_SEEDED_LICENSES) ? PRE_SEEDED_LICENSES : []).forEach(l => l && l.licenseKey && licMap.set(String(l.licenseKey).toUpperCase(), l));
+          (res?.iqbot_licenses_v1 || []).forEach(l => l && l.licenseKey && licMap.set(String(l.licenseKey).toUpperCase(), l));
+          (cloudLics || []).forEach(l => l && l.licenseKey && licMap.set(String(l.licenseKey).toUpperCase(), l));
+          cachedLicensesList = Array.from(licMap.values());
 
           let user = res?.activeUser || DEFAULT_ACTIVE_USER;
           if (user && user.email) {
@@ -851,7 +879,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
           const merged = Array.from(map.values());
           cachedUserList = merged;
-          chrome.storage.local.set({ iqbot_users_v1: merged });
+          chrome.storage.local.set({ iqbot_users_v1: merged, iqbot_licenses_v1: cachedLicensesList });
 
           if (user && user.email) {
             const fresh = merged.find(u => (u.email || '').toLowerCase() === (user.email || '').toLowerCase());
@@ -1053,6 +1081,36 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function fetchMyUserLicense(email) {
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail) return '';
+
+    const applyResolvedKey = (rawKey) => {
+      const cleanKey = String(rawKey || '').trim().toUpperCase();
+      if (!cleanKey) return '';
+      if (currentActiveUser && (currentActiveUser.email || '').toLowerCase() === cleanEmail) {
+        currentActiveUser.licenseKey = cleanKey;
+      }
+      const docId = 'lic_' + cleanKey.replace(/[^A-Z0-9]/g, '_');
+      if (!cachedLicensesList.some((l) => String(l.licenseKey || '').toUpperCase() === cleanKey)) {
+        cachedLicensesList = [{
+          id: docId,
+          licenseKey: cleanKey,
+          status: 'ACTIVE',
+          ownerEmail: cleanEmail,
+          plan: currentActiveUser?.plan || 'LIFETIME',
+          maxActivations: 0,
+          activationCount: 0,
+          createdAt: new Date().toISOString()
+        }, ...cachedLicensesList];
+      }
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({
+          ...(currentActiveUser ? { activeUser: currentActiveUser } : {}),
+          iqbot_licenses_v1: cachedLicensesList
+        });
+      }
+      updatePersonalLicenseBar(currentActiveUser, cleanKey);
+      return cleanKey;
+    };
+
     try {
       const resp = await fetch(SERVER_LICENSES_MY_URL + '?email=' + encodeURIComponent(cleanEmail), {
         cache: 'no-cache'
@@ -1060,31 +1118,32 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (resp.ok) {
         const data = await resp.json();
         if (data?.success && data.licenseKey) {
-          const cleanKey = String(data.licenseKey).trim().toUpperCase();
-          if (currentActiveUser && (currentActiveUser.email || '').toLowerCase() === cleanEmail) {
-            currentActiveUser.licenseKey = cleanKey;
-            if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-              chrome.storage.local.set({ activeUser: currentActiveUser });
-            }
-          }
-          updatePersonalLicenseBar(currentActiveUser, cleanKey);
-          return cleanKey;
+          return applyResolvedKey(data.licenseKey);
         }
       }
     } catch (_e) {}
 
+    // Direct Firestore licenses collection fallback
+    const cloudLics = await fetchCloudLicenses();
+    const matchedCloudLic = (cloudLics || []).find((l) => (l.ownerEmail || '').toLowerCase() === cleanEmail);
+    if (matchedCloudLic && matchedCloudLic.licenseKey) {
+      return applyResolvedKey(matchedCloudLic.licenseKey);
+    }
+
     // Direct Firestore single-doc fallback
     const directUser = await fetchFirestoreUserDoc(cleanEmail);
-    if (directUser && directUser.licenseKey && (directUser.status === 'ACTIVE' || directUser.approved || directUser.role === 'ADMIN')) {
-      const cleanKey = directUser.licenseKey;
-      if (currentActiveUser && (currentActiveUser.email || '').toLowerCase() === cleanEmail) {
-        currentActiveUser.licenseKey = cleanKey;
-        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.set({ activeUser: currentActiveUser });
-        }
-      }
-      updatePersonalLicenseBar(currentActiveUser, cleanKey);
-      return cleanKey;
+    const directActive = directUser && (directUser.status === 'ACTIVE' || directUser.approved || directUser.role === 'ADMIN');
+    if (directActive) {
+      return applyResolvedKey(directUser.licenseKey || generateDeterministicPopupLicenseKey(cleanEmail));
+    }
+
+    // Active local user deterministic fallback
+    const localUser =
+      (currentActiveUser && (currentActiveUser.email || '').toLowerCase() === cleanEmail ? currentActiveUser : null) ||
+      cachedUserList.find((u) => (u.email || '').toLowerCase() === cleanEmail);
+    const localActive = localUser && (localUser.status === 'ACTIVE' || localUser.approved || localUser.active || localUser.role === 'ADMIN' || ['somfxstore@gmail.com', 'hamze.zakarie@gmail.com'].includes(cleanEmail));
+    if (localActive) {
+      return applyResolvedKey(localUser.licenseKey || generateDeterministicPopupLicenseKey(cleanEmail));
     }
     return '';
   }
@@ -1231,19 +1290,27 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       try {
-        const [cloudUsers, directUser] = await Promise.all([
+        const [cloudUsers, directUser, cloudLics] = await Promise.all([
           fetchCloudUsers(),
-          fetchFirestoreUserDoc(email)
+          fetchFirestoreUserDoc(email),
+          fetchCloudLicenses()
         ]);
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.get(['iqbot_users_v1'], (res) => {
+          chrome.storage.local.get(['iqbot_users_v1', 'iqbot_licenses_v1'], async (res) => {
             const map = new Map();
             DEFAULT_SEEDED_USERS.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
+            (Array.isArray(PRE_SEEDED_USERS) ? PRE_SEEDED_USERS : []).forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
             (res?.iqbot_users_v1 || []).forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
             cloudUsers.forEach(u => u && u.email && map.set((u.email || '').toLowerCase(), u));
             if (directUser && directUser.email) {
               map.set(directUser.email, directUser);
             }
+
+            const licMap = new Map();
+            (Array.isArray(PRE_SEEDED_LICENSES) ? PRE_SEEDED_LICENSES : []).forEach(l => l && l.licenseKey && licMap.set(String(l.licenseKey).toUpperCase(), l));
+            (res?.iqbot_licenses_v1 || []).forEach(l => l && l.licenseKey && licMap.set(String(l.licenseKey).toUpperCase(), l));
+            (cloudLics || []).forEach(l => l && l.licenseKey && licMap.set(String(l.licenseKey).toUpperCase(), l));
+            cachedLicensesList = Array.from(licMap.values());
 
             let users = Array.from(map.values());
             let user = users.find((u) => (u.email || '').toLowerCase() === email);
@@ -1261,7 +1328,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 active: isAdmin,
                 password: password || '123456',
                 plan: 'LIFETIME',
-                balance: 1000.00
+                balance: 1000.00,
+                ...(isAdmin ? { licenseKey: generateDeterministicPopupLicenseKey(email) } : {})
               };
               users.unshift(user);
               saveCloudUser(user);
@@ -1271,6 +1339,7 @@ document.addEventListener('DOMContentLoaded', async () => {
               user.approved = true;
               user.active = true;
               user.uid = uid;
+              if (!user.licenseKey) user.licenseKey = generateDeterministicPopupLicenseKey(email);
             } else {
               const cloudMatch = directUser || cloudUsers.find(c => (c.email || '').toLowerCase() === email || c.uid === uid);
               if (cloudMatch) {
@@ -1282,7 +1351,12 @@ document.addEventListener('DOMContentLoaded', async () => {
               }
             }
 
-            chrome.storage.local.set({ activeUser: user, userEmail: user.email, iqbot_users_v1: users }, () => {
+            if ((user.status === 'ACTIVE' || user.approved || user.role === 'ADMIN') && !user.licenseKey) {
+              const ownerLic = cachedLicensesList.find((l) => (l.ownerEmail || '').toLowerCase() === email);
+              user.licenseKey = ownerLic?.licenseKey || generateDeterministicPopupLicenseKey(email);
+            }
+
+            chrome.storage.local.set({ activeUser: user, userEmail: user.email, iqbot_users_v1: users, iqbot_licenses_v1: cachedLicensesList }, () => {
               currentActiveUser = user;
               cachedUserList = users;
               if (loginErrorAlert) loginErrorAlert.classList.add('hidden');
