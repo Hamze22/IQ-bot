@@ -162,30 +162,34 @@ function computeClientQuantAnalysis(
   const scoreSide = (call: boolean) => {
     let bScore = 6;
     if (call) {
-      if (bb.percentB <= 0.16) bScore = 20;
-      else if (trendRegime === 'STRONG_UPTREND' && bb.percentB >= 0.25 && bb.percentB <= 0.65) bScore = 18;
-      else if (bb.percentB <= 0.40 || lowerWickRatio >= 0.30) bScore = 14;
-      else if (bb.percentB > 0.88) bScore = 3;
+      if (bb.percentB <= 0.18) bScore = 20;
+      else if (trendRegime === 'STRONG_UPTREND' && bb.percentB >= 0.25 && bb.percentB <= 0.78) bScore = 18;
+      else if (trendRegime === 'STRONG_UPTREND' && bb.percentB <= 0.94) bScore = 14;
+      else if (bb.percentB <= 0.42 || lowerWickRatio >= 0.30) bScore = 15;
+      else if (bb.percentB > 0.94) bScore = 6;
+      else bScore = 9;
     } else {
-      if (bb.percentB >= 0.84) bScore = 20;
-      else if (trendRegime === 'STRONG_DOWNTREND' && bb.percentB >= 0.35 && bb.percentB <= 0.75) bScore = 18;
-      else if (bb.percentB >= 0.60 || upperWickRatio >= 0.30) bScore = 14;
-      else if (bb.percentB < 0.12) bScore = 3;
+      if (bb.percentB >= 0.82) bScore = 20;
+      else if (trendRegime === 'STRONG_DOWNTREND' && bb.percentB >= 0.22 && bb.percentB <= 0.75) bScore = 18;
+      else if (trendRegime === 'STRONG_DOWNTREND' && bb.percentB >= 0.06) bScore = 14;
+      else if (bb.percentB >= 0.58 || upperWickRatio >= 0.30) bScore = 15;
+      else if (bb.percentB < 0.06) bScore = 6;
+      else bScore = 9;
     }
 
-    let rScore = 3;
+    let rScore = 4;
     if (call) {
       if (realRsi <= rsiOversold && rsiUp) rScore = 15;
-      else if (trendRegime === 'STRONG_UPTREND' && realRsi >= 45 && realRsi <= 66 && rsiUp) rScore = 14;
-      else if (realRsi <= rsiOversold + 7 && realRsi < 50) rScore = 12;
-      else if (realRsi > 73) rScore = 1;
-      else if (rsiUp && realRsi < 64) rScore = 10;
+      else if (trendRegime === 'STRONG_UPTREND' && realRsi >= 45 && realRsi <= 76) rScore = rsiUp ? 14 : 12;
+      else if (realRsi <= rsiOversold + 8 && realRsi < 52) rScore = 13;
+      else if (realRsi > 82) rScore = 4;
+      else if (rsiUp && realRsi < 68) rScore = 11;
     } else {
       if (realRsi >= rsiOverbought && rsiDown) rScore = 15;
-      else if (trendRegime === 'STRONG_DOWNTREND' && realRsi >= 34 && realRsi <= 55 && rsiDown) rScore = 14;
-      else if (realRsi >= rsiOverbought - 7 && realRsi > 50) rScore = 12;
-      else if (realRsi < 27) rScore = 1;
-      else if (rsiDown && realRsi > 36) rScore = 10;
+      else if (trendRegime === 'STRONG_DOWNTREND' && realRsi >= 24 && realRsi <= 55) rScore = rsiDown ? 14 : 12;
+      else if (realRsi >= rsiOverbought - 8 && realRsi > 48) rScore = 13;
+      else if (realRsi < 18) rScore = 4;
+      else if (rsiDown && realRsi > 32) rScore = 11;
     }
 
     let eScore = 4;
@@ -215,8 +219,22 @@ function computeClientQuantAnalysis(
       else if (lastCandle.close < lastCandle.open || upperWickRatio >= 0.30) cScore = 9;
     }
 
-    const vScore = volRatio >= 1.1 ? 10 : volRatio >= 0.9 ? 8 : volRatio >= 0.7 ? 5 : 3;
+    const vScore = volRatio >= 1.1 ? 10 : volRatio >= 0.9 ? 8 : volRatio >= 0.7 ? 6 : 4;
     const volScore = isFlatSqueeze ? 0 : isSpikeExhaustion ? 1 : 5;
+    const trendAligned =
+      (call && trendRegime === 'STRONG_UPTREND') ||
+      (!call && trendRegime === 'STRONG_DOWNTREND');
+    const counterTrend =
+      (call && trendRegime === 'STRONG_DOWNTREND') ||
+      (!call && trendRegime === 'STRONG_UPTREND');
+    const emaAndCandleAligned =
+      (call ? (emaFast > emaMid && lastCandle.close >= lastCandle.open) : (emaFast < emaMid && lastCandle.close <= lastCandle.open));
+    let confluenceBonus = 0;
+    if (!isFlatSqueeze && !isSpikeExhaustion) {
+      if (trendAligned) confluenceBonus += 10;
+      else if (emaAndCandleAligned) confluenceBonus += 7;
+      if (counterTrend) confluenceBonus -= 10;
+    }
 
     return {
       bollingerScore: bScore,
@@ -226,7 +244,7 @@ function computeClientQuantAnalysis(
       candleScore: cScore,
       volumeScore: vScore,
       volatilityScore: volScore,
-      totalScore: Math.min(100, bScore + rScore + eScore + srScore + cScore + vScore + volScore),
+      totalScore: Math.max(10, Math.min(98, bScore + rScore + eScore + srScore + cScore + vScore + volScore + confluenceBonus)),
     };
   };
 
@@ -239,12 +257,12 @@ function computeClientQuantAnalysis(
   let effectiveScore = chosen.totalScore;
   if (isFlatSqueeze) effectiveScore = Math.min(effectiveScore, 52);
   else if (isSpikeExhaustion) effectiveScore = Math.min(effectiveScore, 64);
-  else if (spread < 10) effectiveScore = Math.min(effectiveScore, 69);
+  else if (spread < 8) effectiveScore = Math.min(effectiveScore, 69);
 
   const confidence = Math.min(97, Math.max(15, effectiveScore));
-  const reqMin = Math.min(98, Math.max(70, Number(minConfidence) || 85));
+  const reqMin = Math.min(96, Math.max(70, Number(minConfidence) || 80));
   const decision: 'CALL' | 'PUT' | 'NO_SIGNAL' =
-    !isFlatSqueeze && !isSpikeExhaustion && spread >= 10 && confidence >= reqMin
+    !isFlatSqueeze && !isSpikeExhaustion && spread >= 8 && confidence >= reqMin
       ? isCall
         ? 'CALL'
         : 'PUT'
@@ -252,7 +270,7 @@ function computeClientQuantAnalysis(
 
   const targetOffset = decision === 'PUT' ? -pipScale : pipScale;
   const calculatedTarget = +(currentPrice + targetOffset).toFixed(decimals);
-  const tfLabel = tf === '30s' ? '30s Turbo Scalp' : tf === '5m' ? '5m Macro Structure' : '1m Precision Pullback';
+  const tfLabel = tf === '30s' ? '30s Turbo Scalp' : tf === '5m' ? '5m Macro Structure' : `${tf} Precision Pullback`;
   const rsiTag = `RSI(${rsiPeriod}) = ${realRsi}`;
 
   return {
@@ -287,7 +305,7 @@ export async function fetchAiSignal(
   pair: string,
   currentPrice: number,
   recentCandles: Candle[],
-  minConfidence: number = 90,
+  minConfidence: number = 80,
   expiryTime: ExpiryTime = '1m'
 ): Promise<Partial<Signal>> {
   const tf = expiryTime || '1m';

@@ -1597,7 +1597,7 @@ app.post("/api/ai-signal", async (req, res) => {
     timeframe = "1m",
     currentPrice = 1.08550,
     recentCandles = [],
-    minConfidence = 90,
+    minConfidence = 80,
   } = req.body;
 
   const rawTf = String(timeframe).toLowerCase();
@@ -1704,8 +1704,8 @@ Important Rules:
     const parsedSignal = JSON.parse(jsonText);
     parsedSignal.suggestedExpiry = validTf;
 
-    // Enforce strict minConfidence gate even on LLM responses
-    const reqMin = Math.min(98, Math.max(70, Number(minConfidence) || 85));
+    // Enforce minConfidence gate on LLM responses
+    const reqMin = Math.min(96, Math.max(70, Number(minConfidence) || 80));
     if (typeof parsedSignal.confidence !== "number" || parsedSignal.confidence < reqMin) {
       parsedSignal.decision = "NO_SIGNAL";
       parsedSignal.setupLevel = "NO TRADE";
@@ -1977,58 +1977,62 @@ function generateRuleBasedSignal(
     const call = dir === "CALL";
 
     // ① Bollinger Bands Positioning / Extreme / Pullback (Max 20)
-    let bollingerScore = 4;
+    let bollingerScore = 6;
     if (call) {
-      if (bb.percentB <= 0.15 || (lastCandle.low <= bb.lower && lastCandle.close >= bb.lower)) {
+      if (bb.percentB <= 0.18 || (lastCandle.low <= bb.lower && lastCandle.close >= bb.lower)) {
         bollingerScore = 20; // Lower outer band bounce
-      } else if (trendRegime === "STRONG_UPTREND" && bb.percentB >= 0.25 && bb.percentB <= 0.65) {
-        bollingerScore = 18; // Trend pullback to mid-band
-      } else if (bb.percentB <= 0.38 || lowerWickRatio >= 0.32) {
-        bollingerScore = 14;
-      } else if (bb.percentB > 0.88) {
-        bollingerScore = 3; // Overextended above upper BB -> dangerous CALL
+      } else if (trendRegime === "STRONG_UPTREND" && bb.percentB >= 0.25 && bb.percentB <= 0.78) {
+        bollingerScore = 18; // Trend pullback / riding upper band
+      } else if (trendRegime === "STRONG_UPTREND" && bb.percentB <= 0.94) {
+        bollingerScore = 14; // Healthy uptrend continuation
+      } else if (bb.percentB <= 0.42 || lowerWickRatio >= 0.30) {
+        bollingerScore = 15;
+      } else if (bb.percentB > 0.94) {
+        bollingerScore = 6; // Extreme upper extension
       } else {
-        bollingerScore = 8;
+        bollingerScore = 9;
       }
     } else {
-      if (bb.percentB >= 0.85 || (lastCandle.high >= bb.upper && lastCandle.close <= bb.upper)) {
+      if (bb.percentB >= 0.82 || (lastCandle.high >= bb.upper && lastCandle.close <= bb.upper)) {
         bollingerScore = 20; // Upper outer band rejection
-      } else if (trendRegime === "STRONG_DOWNTREND" && bb.percentB >= 0.35 && bb.percentB <= 0.75) {
-        bollingerScore = 18; // Trend pullback to mid-band
-      } else if (bb.percentB >= 0.62 || upperWickRatio >= 0.32) {
-        bollingerScore = 14;
-      } else if (bb.percentB < 0.12) {
-        bollingerScore = 3; // Overextended below lower BB -> dangerous PUT
+      } else if (trendRegime === "STRONG_DOWNTREND" && bb.percentB >= 0.22 && bb.percentB <= 0.75) {
+        bollingerScore = 18; // Trend pullback / riding lower band
+      } else if (trendRegime === "STRONG_DOWNTREND" && bb.percentB >= 0.06) {
+        bollingerScore = 14; // Healthy downtrend continuation
+      } else if (bb.percentB >= 0.58 || upperWickRatio >= 0.30) {
+        bollingerScore = 15;
+      } else if (bb.percentB < 0.06) {
+        bollingerScore = 6; // Extreme lower extension
       } else {
-        bollingerScore = 8;
+        bollingerScore = 9;
       }
     }
 
     // ② RSI & Stochastic Curl Confirmation (Max 15)
-    let rsiScore = 3;
+    let rsiScore = 4;
     if (call) {
       if (rsiVal <= spec.rsiOversold && (rsiCurlingUp || stoch.k > stoch.prevK)) {
         rsiScore = 15;
-      } else if (rsiVal <= spec.rsiOversold + 6 && rsiVal < 50) {
+      } else if (rsiVal <= spec.rsiOversold + 8 && rsiVal < 52) {
         rsiScore = 13;
-      } else if (trendRegime === "STRONG_UPTREND" && rsiVal >= 45 && rsiVal <= 66 && rsiCurlingUp) {
-        rsiScore = 14;
-      } else if (rsiVal > 73) {
-        rsiScore = 1; // Overbought trap
-      } else if (rsiCurlingUp && rsiVal < 64) {
-        rsiScore = 10;
+      } else if (trendRegime === "STRONG_UPTREND" && rsiVal >= 45 && rsiVal <= 76) {
+        rsiScore = rsiCurlingUp ? 14 : 12;
+      } else if (rsiVal > 82) {
+        rsiScore = 4; // Extreme overbought exhaustion
+      } else if (rsiCurlingUp && rsiVal < 68) {
+        rsiScore = 11;
       }
     } else {
       if (rsiVal >= spec.rsiOverbought && (rsiCurlingDown || stoch.k < stoch.prevK)) {
         rsiScore = 15;
-      } else if (rsiVal >= spec.rsiOverbought - 6 && rsiVal > 50) {
+      } else if (rsiVal >= spec.rsiOverbought - 8 && rsiVal > 48) {
         rsiScore = 13;
-      } else if (trendRegime === "STRONG_DOWNTREND" && rsiVal >= 34 && rsiVal <= 55 && rsiCurlingDown) {
-        rsiScore = 14;
-      } else if (rsiVal < 27) {
-        rsiScore = 1; // Oversold trap
-      } else if (rsiCurlingDown && rsiVal > 36) {
-        rsiScore = 10;
+      } else if (trendRegime === "STRONG_DOWNTREND" && rsiVal >= 24 && rsiVal <= 55) {
+        rsiScore = rsiCurlingDown ? 14 : 12;
+      } else if (rsiVal < 18) {
+        rsiScore = 4; // Extreme oversold exhaustion
+      } else if (rsiCurlingDown && rsiVal > 32) {
+        rsiScore = 11;
       }
     }
 
@@ -2101,14 +2105,31 @@ function generateRuleBasedSignal(
     }
 
     // ⑥ Volume 10 Filter (Max 10)
-    const volumeScore = volRatio >= 1.1 ? 10 : volRatio >= 0.9 ? 8 : volRatio >= 0.7 ? 5 : 3;
+    const volumeScore = volRatio >= 1.1 ? 10 : volRatio >= 0.9 ? 8 : volRatio >= 0.7 ? 6 : 4;
 
     // ⑦ Volatility & Exhaustion Filter (Max 5)
     const volatilityScore = isFlatSqueeze ? 0 : isSpikeExhaustion ? 1 : 5;
+    const trendAligned =
+      (call && trendRegime === "STRONG_UPTREND") ||
+      (!call && trendRegime === "STRONG_DOWNTREND");
+    const counterTrend =
+      (call && trendRegime === "STRONG_DOWNTREND") ||
+      (!call && trendRegime === "STRONG_UPTREND");
+    const emaAndCandleAligned =
+      (call ? (emaFast > emaMid && lastCandle.close >= lastCandle.open) : (emaFast < emaMid && lastCandle.close <= lastCandle.open));
+    let confluenceBonus = 0;
+    if (!isFlatSqueeze && !isSpikeExhaustion) {
+      if (trendAligned) confluenceBonus += 10;
+      else if (emaAndCandleAligned) confluenceBonus += 7;
+      if (counterTrend) confluenceBonus -= 10;
+    }
 
-    const totalScore = Math.min(
-      100,
-      bollingerScore + rsiScore + emaScore + srScore + candleScore + volumeScore + volatilityScore
+    const totalScore = Math.max(
+      10,
+      Math.min(
+        98,
+        bollingerScore + rsiScore + emaScore + srScore + candleScore + volumeScore + volatilityScore + confluenceBonus
+      )
     );
 
     return {
@@ -2135,21 +2156,21 @@ function generateRuleBasedSignal(
     effectiveScore = Math.min(effectiveScore, 52);
   } else if (isSpikeExhaustion) {
     effectiveScore = Math.min(effectiveScore, 64);
-  } else if (scoreSpread < 10) {
+  } else if (scoreSpread < 8) {
     effectiveScore = Math.min(effectiveScore, 69);
   }
 
   const confidence = Math.min(97, Math.max(15, effectiveScore));
 
   let setupLevel: "STRONG SETUP" | "VALID SETUP" | "NO TRADE" = "STRONG SETUP";
-  if (confidence < 75 || isFlatSqueeze || isSpikeExhaustion || scoreSpread < 10) setupLevel = "NO TRADE";
+  if (confidence < 75 || isFlatSqueeze || isSpikeExhaustion || scoreSpread < 8) setupLevel = "NO TRADE";
   else if (confidence < 85) setupLevel = "VALID SETUP";
 
-  const requiredThreshold = Math.min(98, Math.max(70, Number(minConfidence) || 85));
+  const requiredThreshold = Math.min(96, Math.max(70, Number(minConfidence) || 80));
   const decision =
     !isFlatSqueeze &&
     !isSpikeExhaustion &&
-    scoreSpread >= 10 &&
+    scoreSpread >= 8 &&
     confidence >= requiredThreshold
       ? isCall
         ? "CALL"

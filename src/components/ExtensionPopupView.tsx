@@ -5,7 +5,7 @@ import { authService } from '../services/authService';
 import { ConfidenceCircleGauge } from './ConfidenceCircleGauge';
 import { RsiGauge } from './RsiGauge';
 import { GeminiVerificationModal } from './GeminiVerificationModal';
-import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getCurrentCandleId, getLoadingRangeSeconds, pickLoadingDurationSeconds } from '../utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getTimeframeSeconds, getCurrentCandleId, getLoadingRangeSeconds, pickLoadingDurationSeconds, pickCandleCadenceGap } from '../utils/candleTimer';
 import { showSafeToast } from '../utils/safeAlert';
 import {
   Play,
@@ -324,11 +324,7 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
   const loadingRange = getLoadingRangeSeconds(settings.expiryTime);
 
   const pickPopupRestSeconds = (tf: ExpiryTime): number => {
-    if (tf === '30s') {
-      return 30 + Math.floor(Math.random() * 31); // 30s - 60s rest gap between 30s trades
-    }
-    if (tf === '1m') return 60;
-    return 120;
+    return pickCandleCadenceGap(tf).restSeconds;
   };
 
   const startCalibratedLoading = (targetTf: ExpiryTime = settings.expiryTime, overrideSec?: number) => {
@@ -364,44 +360,45 @@ export const ExtensionPopupView: React.FC<ExtensionPopupViewProps> = ({
         }
       }
 
-      // Close active trade on expiry and start 30s-1m post-trade cooldown
+      // Close active trade on expiry and wait reserved 1-candle or 2-candle rest
       const tradeDurMs = getTimeframeSeconds(settings.expiryTime) * 1000;
       if (activeTrade && nowMs >= activeTrade.startedAt + tradeDurMs) {
-        const restSec = pickPopupRestSeconds(settings.expiryTime);
-        cooldownUntilTsRef.current = nowMs + restSec * 1000;
+        const remCooldownSec = Math.max(1, Math.ceil((cooldownUntilTsRef.current - nowMs) / 1000));
+        const restSec = cooldownUntilTsRef.current > nowMs ? remCooldownSec : pickPopupRestSeconds(settings.expiryTime);
+        if (cooldownUntilTsRef.current <= nowMs) {
+          cooldownUntilTsRef.current = nowMs + Math.max(4000, restSec * 1000 - 1200);
+        }
         setActiveTrade(null);
         startCalibratedLoading(settings.expiryTime, restSec);
         lastBucket = curBucket;
         return;
       }
 
-      // Trigger rollover when active timeframe candle bucket changes ONLY if cooldown elapsed & signal is valid
-      if (curBucket !== lastBucket) {
-        lastBucket = curBucket;
-        if (
-          !activeTrade &&
-          nowMs >= cooldownUntilTsRef.current &&
-          loadingEndAtRef.current === null &&
-          botStatus === 'RUNNING' &&
-          isAccountActive &&
-          activeSignal &&
-          (activeSignal.decision === 'CALL' || activeSignal.decision === 'PUT') &&
-          activeSignal.confidence >= settings.minConfidence
-        ) {
-          const dir = activeSignal.decision;
-          const currentP = activeSignal.price;
-          const targetP = activeSignal.targetPrice ?? +(dir === 'CALL' ? currentP + 0.00038 : currentP - 0.00038).toFixed(5);
-          const restSec = pickPopupRestSeconds(settings.expiryTime);
-          cooldownUntilTsRef.current = nowMs + tradeDurMs + restSec * 1000;
-          setActiveTrade({
-            direction: dir,
-            entryPrice: currentP,
-            targetPrice: targetP,
-            confidence: activeSignal.confidence,
-            amount: settings.tradeAmount || 25,
-            startedAt: nowMs
-          });
-        }
+      // Execute as soon as reserved 2-or-3 candle rest finishes and a qualified signal is ready
+      lastBucket = curBucket;
+      if (
+        !activeTrade &&
+        nowMs >= cooldownUntilTsRef.current &&
+        loadingEndAtRef.current === null &&
+        botStatus === 'RUNNING' &&
+        isAccountActive &&
+        activeSignal &&
+        (activeSignal.decision === 'CALL' || activeSignal.decision === 'PUT') &&
+        activeSignal.confidence >= settings.minConfidence
+      ) {
+        const dir = activeSignal.decision;
+        const currentP = activeSignal.price;
+        const targetP = activeSignal.targetPrice ?? +(dir === 'CALL' ? currentP + 0.00038 : currentP - 0.00038).toFixed(5);
+        const cad = pickCandleCadenceGap(settings.expiryTime);
+        cooldownUntilTsRef.current = nowMs + Math.max(4000, cad.totalCycleSeconds * 1000 - 1200);
+        setActiveTrade({
+          direction: dir,
+          entryPrice: currentP,
+          targetPrice: targetP,
+          confidence: activeSignal.confidence,
+          amount: settings.tradeAmount || 25,
+          startedAt: nowMs
+        });
       }
     }, 250);
     return () => clearInterval(timer);

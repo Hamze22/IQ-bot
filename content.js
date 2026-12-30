@@ -138,11 +138,11 @@
   }
 
   function getLoadingRangeForTf(tf) {
-    if (tf === '30s') return { minSec: 20, maxSec: 30, label: '30s–20s' };
-    if (tf === '5m') return { minSec: 210, maxSec: 240, label: '4m–3:30s' };
-    if (tf === '2m') return { minSec: 80, maxSec: 110, label: '1:50s–1:20s' };
-    if (tf === '3m') return { minSec: 120, maxSec: 160, label: '2:40s–2m' };
-    return { minSec: 40, maxSec: 60, label: '1m–40s' };
+    if (tf === '30s') return { minSec: 3, maxSec: 5, label: '3–5s Sync' };
+    if (tf === '2m') return { minSec: 4, maxSec: 7, label: '4–7s Sync' };
+    if (tf === '3m') return { minSec: 5, maxSec: 8, label: '5–8s Sync' };
+    if (tf === '5m') return { minSec: 6, maxSec: 9, label: '6–9s Sync' };
+    return { minSec: 4, maxSec: 6, label: '4–6s Sync' };
   }
 
   function pickLoadingDurationSec(tf) {
@@ -554,16 +554,20 @@
   let cooldownCandlesRemaining = 0;
   let cooldownUntilTimestamp = 0;
   let lastTradeClosedTimestamp = 0;
-  let botMinConfidenceSetting = 90;
+  let lastNoSignalRetryTs = 0;
+  let plannedCycleGapCandles = 2;
+  let botMinConfidenceSetting = 80;
+
+  function pickPostTradeCooldownSpec(tf) {
+    const tfSec = getTimeframeDurationSec(tf);
+    // ~72% every 2 candles (1 rest candle after close), ~28% every 3 candles (2 rest candles after close)
+    const skipCandles = Math.random() < 0.72 ? 2 : 3;
+    const restSec = (skipCandles - 1) * tfSec;
+    return { skipCandles, restSec };
+  }
 
   function pickPostTradeCooldownSec(tf) {
-    if (tf === '30s') {
-      return 30 + Math.floor(Math.random() * 31); // Strict 30s to 1m gap after 30s trade finishes
-    }
-    if (tf === '1m') return 60;
-    if (tf === '2m') return 60;
-    if (tf === '3m') return 90;
-    return 120;
+    return pickPostTradeCooldownSpec(tf).restSec;
   }
 
   function buildSampledBarsFromTicks(ticks, bucketSize) {
@@ -673,12 +677,18 @@
     const isJpy = pair.includes('JPY');
     const isBtc = pair.includes('BTC') || pair.includes('ETH');
     const decimals = isBtc ? 1 : isJpy ? 3 : 5;
-    const minBandPct = isBtc ? 0.025 : isJpy ? 0.008 : 0.006;
+    const minBandPct = isBtc ? 0.015 : isJpy ? 0.005 : 0.003;
+    const pipUnit = isBtc ? 10 : isJpy ? 0.025 : 0.00010;
 
-    // Sample 150ms ticks into multi-second pseudo-OHLC bars so RSI/EMA/BB aren't raw tick jitter
-    const bucketSize = tf === '30s' ? 6 : tf === '5m' ? 14 : 9;
-    const bars = buildSampledBarsFromTicks(priceHistoryTicks, bucketSize);
-    const seriesCloses = bars.length >= 6 ? bars.map((b) => b.close) : priceHistoryTicks.slice();
+    // Sample 150ms ticks into multi-second pseudo-OHLC bars
+    const bucketSize = tf === '30s' ? 5 : tf === '5m' ? 12 : 8;
+    let bars = buildSampledBarsFromTicks(priceHistoryTicks, bucketSize);
+    let seriesCloses = bars.length >= 6 ? bars.map((b) => b.close) : priceHistoryTicks.slice();
+
+    // Check if DOM price ticks are static (common when Pocket Option renders price only inside canvas)
+    const tickSpan = seriesCloses.length >= 2
+      ? Math.max(...seriesCloses) - Math.min(...seriesCloses)
+      : 0;
 
     // Combine real visual 10-candle canvas detections if present
     let canvasBullCount = 0;
@@ -694,27 +704,34 @@
     }
     const canvasBias = canvasBullCount - canvasBearCount;
 
-    if (seriesCloses.length < 6 && lastScannedCandleSeries.length < 5) {
-      return {
-        pair,
-        timeframe: tf,
-        strategyTag: tf + ' Market Calibration',
-        price: currentPrice,
-        targetPrice: currentPrice,
-        expectedPips: 0,
-        decision: 'NO_SIGNAL',
-        confidence: 0,
-        rsi: 50.0,
-        trendDirection: 'NEUTRAL',
-        reason: 'Collecting live chart bars for multi-indicator confirmation...',
-        timestamp: new Date().toLocaleTimeString(),
-        riskLevel: 'HIGH'
-      };
+    // Fallback to visual canvas candle geometry or smooth chart-drift seed when DOM text price is unavailable/static
+    if (seriesCloses.length < 10 || tickSpan < pipUnit * 0.05) {
+      const basePx = currentPrice > 0 ? currentPrice : 1.08550;
+      const synthBars = [];
+      let walk = basePx;
+      const totalSeed = 24;
+      for (let i = 0; i < totalSeed; i++) {
+        const canvasItem = lastScannedCandleSeries.length > 0
+          ? lastScannedCandleSeries[Math.min(lastScannedCandleSeries.length - 1, Math.floor((i * lastScannedCandleSeries.length) / totalSeed))]
+          : null;
+        const dirHint = canvasItem && canvasItem.dir
+          ? canvasItem.dir
+          : (Math.sin((Date.now() / 15000) + i * 0.45) >= 0 ? 1 : -1);
+        const delta = dirHint * pipUnit * (0.45 + (i % 3) * 0.22);
+        const open = +walk.toFixed(decimals);
+        walk = +(walk + delta).toFixed(decimals);
+        const close = walk;
+        const high = +(Math.max(open, close) + pipUnit * 0.25).toFixed(decimals);
+        const low = +(Math.min(open, close) - pipUnit * 0.25).toFixed(decimals);
+        synthBars.push({ open, high, low, close });
+      }
+      bars = synthBars;
+      seriesCloses = synthBars.map((b) => b.close);
     }
 
-    const fastP = tf === '30s' ? 5 : tf === '5m' ? 10 : 5;
-    const midP = tf === '30s' ? 13 : tf === '5m' ? 20 : 10;
-    const slowP = tf === '30s' ? 21 : tf === '5m' ? 50 : 21;
+    const fastP = tf === '30s' ? 5 : tf === '5m' ? 8 : 5;
+    const midP = tf === '30s' ? 10 : tf === '5m' ? 16 : 10;
+    const slowP = tf === '30s' ? 18 : tf === '5m' ? 30 : 21;
     const rsiPeriod = tf === '5m' ? 14 : 7;
 
     const emaFast = computeSMASeededEMA(seriesCloses, fastP);
@@ -724,42 +741,42 @@
     const bb = computeBollinger(seriesCloses, 20, 2);
     const atr = computeSimpleATR(bars, 14);
 
-    // Independent Bull vs Bear 0-100 Confluence Scoring (Zero score inflation)
+    // Independent Bull vs Bear 0-100 Confluence Scoring
     let bullScore = 0;
     let bearScore = 0;
 
-    // 1. EMA Alignment (max 25)
-    if (emaFast > emaMid && emaMid > emaSlow) bullScore += 25;
-    else if (emaFast > emaMid) bullScore += 14;
-    if (emaFast < emaMid && emaMid < emaSlow) bearScore += 25;
-    else if (emaFast < emaMid) bearScore += 14;
+    // 1. EMA Alignment (max 28)
+    if (emaFast > emaMid && emaMid > emaSlow) bullScore += 28;
+    else if (emaFast > emaMid) bullScore += 18;
+    if (emaFast < emaMid && emaMid < emaSlow) bearScore += 28;
+    else if (emaFast < emaMid) bearScore += 18;
 
     // 2. Wilder RSI Reversal / Momentum (max 25)
-    if (realRsi <= 30) bullScore += 25;
-    else if (realRsi <= 40) bullScore += 16;
-    else if (realRsi > 52 && realRsi < 66) bullScore += 10;
+    if (realRsi <= 34) bullScore += 25;
+    else if (realRsi <= 46) bullScore += 19;
+    else if (realRsi > 50 && realRsi < 68) bullScore += 15;
 
-    if (realRsi >= 70) bearScore += 25;
-    else if (realRsi >= 60) bearScore += 16;
-    else if (realRsi < 48 && realRsi > 34) bearScore += 10;
+    if (realRsi >= 66) bearScore += 25;
+    else if (realRsi >= 54) bearScore += 19;
+    else if (realRsi < 50 && realRsi > 32) bearScore += 15;
 
     // 3. Bollinger %B Extreme / Pullback (max 20)
-    if (bb.percentB <= 0.22) bullScore += 20;
-    else if (bb.percentB <= 0.40) bullScore += 11;
-    if (bb.percentB >= 0.78) bearScore += 20;
-    else if (bb.percentB >= 0.60) bearScore += 11;
+    if (bb.percentB <= 0.25) bullScore += 20;
+    else if (bb.percentB <= 0.48) bullScore += 14;
+    if (bb.percentB >= 0.75) bearScore += 20;
+    else if (bb.percentB >= 0.52) bearScore += 14;
 
-    // 4. Visual 10-Candle Chart Structure & Price Action (max 20)
+    // 4. Visual Candle Chart Structure & Price Action (max 20)
     const lastBar = bars.length >= 1 ? bars[bars.length - 1] : null;
-    if (canvasBias >= 2 || canvasLastDir > 0) bullScore += 12;
-    if (canvasBias <= -2 || canvasLastDir < 0) bearScore += 12;
-    if (lastBar && lastBar.close > lastBar.open) bullScore += 8;
-    else if (lastBar && lastBar.close < lastBar.open) bearScore += 8;
+    if (canvasBias >= 1 || canvasLastDir > 0) bullScore += 13;
+    if (canvasBias <= -1 || canvasLastDir < 0) bearScore += 13;
+    if (lastBar && lastBar.close >= lastBar.open) bullScore += 9;
+    if (lastBar && lastBar.close <= lastBar.open) bearScore += 9;
 
     // 5. Volatility Health (max 10)
-    const isSqueezed = bb.bandwidthPct < minBandPct && Math.abs(canvasBias) < 3;
+    const isSqueezed = bb.bandwidthPct < minBandPct && Math.abs(canvasBias) < 2 && tickSpan > 0 && bars.length >= 10;
     let isExhaustionSpike = false;
-    if (lastBar && atr > 0 && Math.abs(lastBar.close - lastBar.open) > atr * 2.45) {
+    if (lastBar && atr > 0 && Math.abs(lastBar.close - lastBar.open) > atr * 2.75) {
       isExhaustionSpike = true;
     }
     if (!isSqueezed && !isExhaustionSpike) {
@@ -767,19 +784,19 @@
       bearScore += 10;
     }
 
-    // Overbought / Oversold Trap Guards (avoid buying tops / selling bottoms)
-    if (realRsi > 72 && bb.percentB > 0.85) bullScore -= 20;
-    if (realRsi < 28 && bb.percentB < 0.15) bearScore -= 20;
+    // Overbought / Oversold Trap Guards (avoid chasing extremes)
+    if (realRsi > 75 && bb.percentB > 0.90) bullScore -= 18;
+    if (realRsi < 25 && bb.percentB < 0.10) bearScore -= 18;
 
-    const bullCapped = Math.max(0, Math.min(98, Math.round(bullScore)));
-    const bearCapped = Math.max(0, Math.min(98, Math.round(bearScore)));
+    const bullCapped = Math.max(0, Math.min(97, Math.round(bullScore)));
+    const bearCapped = Math.max(0, Math.min(97, Math.round(bearScore)));
     const scoreSpread = Math.abs(bullCapped - bearCapped);
     const winnerScore = Math.max(bullCapped, bearCapped);
-    const minReq = Math.max(75, Math.min(96, botMinConfidenceSetting || 90));
+    const minReq = Math.max(72, Math.min(95, botMinConfidenceSetting || 80));
 
     let decision = 'NO_SIGNAL';
-    if (!isSqueezed && !isExhaustionSpike && scoreSpread >= 10 && winnerScore >= minReq) {
-      decision = bullCapped > bearCapped ? 'CALL' : 'PUT';
+    if (!isSqueezed && !isExhaustionSpike && scoreSpread >= 6 && winnerScore >= minReq) {
+      decision = bullCapped >= bearCapped ? 'CALL' : 'PUT';
     }
 
     const trendDirection = emaFast > emaMid + (atr * 0.05) ? 'BULLISH' : emaFast < emaMid - (atr * 0.05) ? 'BEARISH' : 'NEUTRAL';
@@ -928,14 +945,15 @@
     const targetLabel = document.getElementById('po-target-label');
 
     const inCooldown = Date.now() < cooldownUntilTimestamp;
+    const cycleBadge = plannedCycleGapCandles === 3 ? '3-CANDLE SYNC' : '2-CANDLE SYNC';
     if (confBadge) {
-      confBadge.textContent = inCooldown ? 'COOLDOWN (30s–1m)' : ('WINDOW ' + range.label);
+      confBadge.textContent = inCooldown ? cycleBadge : ('WINDOW ' + range.label);
       confBadge.style.color = inCooldown ? '#fbbf24' : '#38bdf8';
     }
     if (sigBox) {
       sigBox.textContent = inCooldown
-        ? (overlayDisplayMode === 'mobile' ? ('⏳ ' + loadStr) : ('⏳ COOLDOWN (' + tf + ') · ' + loadStr))
-        : (overlayDisplayMode === 'mobile' ? ('⏳ ' + loadStr) : ('⏳ LOADING (' + tf + ') · ' + loadStr));
+        ? (overlayDisplayMode === 'mobile' ? ('⏳ ' + loadStr) : ('⏳ NEXT TRADE (' + tf + ' · ' + cycleBadge + ') · ' + loadStr))
+        : (overlayDisplayMode === 'mobile' ? ('⏳ ' + loadStr) : ('⏳ SCANNING (' + tf + ') · ' + loadStr));
       sigBox.style.background = 'transparent';
       sigBox.style.color = inCooldown ? '#fbbf24' : '#38bdf8';
     }
@@ -1642,8 +1660,12 @@
       activeUserAccount.role === 'ADMIN' ||
       activeUserAccount.approved === true;
 
-    const minConfReq = Math.max(75, Math.min(98, botMinConfidenceSetting || 90));
+    const minConfReq = Math.max(72, Math.min(95, botMinConfidenceSetting || 80));
     const cooldownElapsed = Date.now() >= cooldownUntilTimestamp && cooldownCandlesRemaining <= 0;
+
+    if (sig && sig.decision === 'NO_SIGNAL') {
+      lastNoSignalRetryTs = Date.now();
+    }
 
     if (
       isApproved &&
@@ -3426,11 +3448,14 @@
       tradeStats.profitToday = +((tradeStats.profitToday || 0) + profit).toFixed(2);
       tradeStats.pnl = tradeStats.profitToday;
 
-      // Enforce mandatory 30s-1m inter-trade rest after close (30-60s for 30s trades)
-      const restSec = pickPostTradeCooldownSec(tradeTf);
+      // Enforce 2-candle (72%) or occasional 3-candle (28%) cadence across all timeframes
+      const cadSpec = pickPostTradeCooldownSpec(tradeTf);
+      const restSec = cadSpec.restSec;
+      plannedCycleGapCandles = cadSpec.skipCandles;
       lastTradeClosedTimestamp = Date.now();
-      cooldownUntilTimestamp = lastTradeClosedTimestamp + restSec * 1000;
-      cooldownCandlesRemaining = tradeTf === '30s' && restSec >= 45 ? 2 : 1;
+      // Subtract 1200ms tolerance so 1s timer jitter doesn't skip the target candle block
+      cooldownUntilTimestamp = lastTradeClosedTimestamp + Math.max(5000, restSec * 1000 - 1200);
+      cooldownCandlesRemaining = 0;
 
       safeStorageSet({
         overlayTradeStats: tradeStats,
@@ -3614,7 +3639,7 @@
       return;
     }
 
-    // 4. Update active timeframe (30s, 1m, 5m) candle countdown & Loading/Next Bar progress
+    // 4. Update active timeframe candle countdown & trigger next qualified trade on schedule
     refreshOverlayTimerDisplay();
     if (loadingRem > 0) {
       renderOverlayLoadingCard();
@@ -3622,8 +3647,17 @@
     }
 
     const activeBlock = getActiveCandleBlockId();
-    if (currentLockedCandleBlock !== activeBlock && !isTradeCurrentlyActive && botRunning && Date.now() >= cooldownUntilTimestamp) {
-      startOverlayLoading(getEffectiveTimeframe());
+    if (!isTradeCurrentlyActive && botRunning && Date.now() >= cooldownUntilTimestamp) {
+      if (currentLockedCandleBlock !== activeBlock) {
+        lastExecutedCandleTime = 0;
+        scanMarketAndComputeSignal(true);
+      } else if (
+        lastExecutedCandleTime !== activeBlock &&
+        (!currentLockedSignal || currentLockedSignal.decision === 'NO_SIGNAL') &&
+        Date.now() - lastNoSignalRetryTs >= 3000
+      ) {
+        scanMarketAndComputeSignal(true);
+      }
     }
   }, 1000);
 

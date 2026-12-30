@@ -135,25 +135,30 @@ export async function evaluateMarketStrategy(settings = {}) {
     if (call ? bb.percentB <= 0.22 : bb.percentB >= 0.78) {
       s += 20;
       confluences.push(`[${tf}] Bollinger (${bbPeriod},${bbStd}) ${call ? 'Lower Support' : 'Upper Ceiling'} Bounce`);
-    } else if (call ? (isEmaBullish && bb.percentB <= 0.65) : (isEmaBearish && bb.percentB >= 0.35)) {
-      s += 16;
+    } else if (call ? (isEmaBullish && bb.percentB <= 0.78) : (isEmaBearish && bb.percentB >= 0.22)) {
+      s += 18;
+    } else if (call ? (isEmaBullish && bb.percentB <= 0.94) : (isEmaBearish && bb.percentB >= 0.06)) {
+      s += 14;
     } else if (call ? bb.percentB <= 0.48 : bb.percentB >= 0.52) {
-      s += 10;
+      s += 11;
     } else {
-      s += 4;
+      s += 6;
     }
     // RSI (15)
     const rsiTurn = call ? rsi > prevRsi : rsi < prevRsi;
     if (call ? (rsi <= rsiOversold && rsiTurn) : (rsi >= rsiOverbought && rsiTurn)) {
       s += 15;
       confluences.push(`RSI(${rsiPeriod}) = ${rsi} ${call ? 'Oversold Curling Up' : 'Overbought Turning Down'}`);
-    } else if (call ? (rsi <= 64 && rsiTurn) : (rsi >= 36 && rsiTurn)) {
+    } else if (call ? (isEmaBullish && rsi >= 45 && rsi <= 76) : (isEmaBearish && rsi >= 24 && rsi <= 55)) {
+      s += rsiTurn ? 14 : 12;
+      confluences.push(`RSI(${rsiPeriod}) = ${rsi} Trend Momentum`);
+    } else if (call ? (rsi <= 68 && rsiTurn) : (rsi >= 32 && rsiTurn)) {
       s += 12;
       confluences.push(`RSI(${rsiPeriod}) = ${rsi} Momentum Hook`);
-    } else if ((call && rsi > 73) || (!call && rsi < 27)) {
-      s += 1;
+    } else if ((call && rsi > 82) || (!call && rsi < 18)) {
+      s += 4;
     } else {
-      s += 6;
+      s += 7;
     }
     // EMA + MACD (20)
     if (call ? isEmaBullish : isEmaBearish) {
@@ -185,9 +190,17 @@ export async function evaluateMarketStrategy(settings = {}) {
     } else {
       s += 4;
     }
-    // Volume & Volatility (15)
+    // Volume & Volatility (15) + Trend Alignment Confluence
     s += isFlatSqueeze ? 3 : isSpikeExhaustion ? 4 : 14;
-    return { score: Math.min(100, s), confluences };
+    const trendAligned = (call && isEmaBullish) || (!call && isEmaBearish);
+    const counterTrend = (call && isEmaBearish) || (!call && isEmaBullish);
+    const aligned = call ? (emaFast > emaMid && lastCandle.close >= lastCandle.open) : (emaFast < emaMid && lastCandle.close <= lastCandle.open);
+    if (!isFlatSqueeze && !isSpikeExhaustion) {
+      if (trendAligned) s += 10;
+      else if (aligned) s += 7;
+      if (counterTrend) s -= 10;
+    }
+    return { score: Math.max(10, Math.min(98, s)), confluences };
   };
 
   const bullRes = scoreDir(true);
@@ -199,12 +212,12 @@ export async function evaluateMarketStrategy(settings = {}) {
   let effectiveScore = chosen.score;
   if (isFlatSqueeze) effectiveScore = Math.min(effectiveScore, 52);
   else if (isSpikeExhaustion) effectiveScore = Math.min(effectiveScore, 64);
-  else if (spread < 10) effectiveScore = Math.min(effectiveScore, 69);
+  else if (spread < 8) effectiveScore = Math.min(effectiveScore, 69);
 
   const confidence = Math.min(97, Math.max(15, effectiveScore));
-  const minThreshold = Math.min(98, Math.max(70, Number(settings.minConfidence) || 85));
+  const minThreshold = Math.min(96, Math.max(70, Number(settings.minConfidence) || 80));
   const decision =
-    !isFlatSqueeze && !isSpikeExhaustion && spread >= 10 && confidence >= minThreshold
+    !isFlatSqueeze && !isSpikeExhaustion && spread >= 8 && confidence >= minThreshold
       ? isCall ? 'CALL' : 'PUT'
       : 'NO_SIGNAL';
 

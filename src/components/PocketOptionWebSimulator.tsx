@@ -1585,7 +1585,7 @@ export const PocketOptionWebSimulator: React.FC<PocketOptionWebSimulatorProps> =
 
                 {/* Circular Donut Confidence Gauge & RSI Gauge */}
                 <div className="flex items-center justify-around gap-2 bg-slate-950 p-1.5 rounded-xl border border-slate-800">
-                  <ConfidenceCircleGauge confidence={confidence} minConfidence={90} size={50} strokeWidth={4} />
+                  <ConfidenceCircleGauge confidence={confidence} minConfidence={80} size={50} strokeWidth={4} />
                   <div className="flex-1">
                     <RsiGauge rsiValue={dynamicRsi} />
                   </div>

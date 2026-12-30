@@ -63,37 +63,47 @@ export interface LoadingTimeRange {
   label: string;
 }
 
-/**
- * Returns the calibrated LOADING countdown range for each timeframe:
- * - '30s' -> 30s down to 20s (20..30 seconds)
- * - '1m'  -> 1m down to 40s  (40..60 seconds)
- * - '5m'  -> 4m down to 3:30s (210..240 seconds)
- */
 export function getLoadingRangeSeconds(expiryTime: ExpiryTime | string = '1m'): LoadingTimeRange {
   const tf = String(expiryTime || '1m').trim().toLowerCase();
   if (tf === '30s' || tf === 's30') {
-    return { minSec: 20, maxSec: 30, label: '30s–20s' };
+    return { minSec: 3, maxSec: 5, label: '3–5s Sync' };
   }
   if (tf === '5m' || tf === 'm5') {
-    return { minSec: 210, maxSec: 240, label: '4m–3:30s' };
+    return { minSec: 6, maxSec: 9, label: '6–9s Sync' };
   }
   if (tf === '2m' || tf === 'm2') {
-    return { minSec: 80, maxSec: 110, label: '1:50–1:20' };
+    return { minSec: 4, maxSec: 7, label: '4–7s Sync' };
   }
   if (tf === '3m' || tf === 'm3') {
-    return { minSec: 120, maxSec: 160, label: '2:40–2:00' };
+    return { minSec: 5, maxSec: 8, label: '5–8s Sync' };
   }
-  return { minSec: 40, maxSec: 60, label: '1m–40s' };
+  return { minSec: 4, maxSec: 6, label: '4–6s Sync' };
 }
 
 /**
- * Picks a randomized integer duration (in seconds) within the timeframe's loading range:
- * - '30s': 20..30s
- * - '1m' : 40..60s
- * - '5m' : 210..240s (03:30..04:00)
+ * Picks a randomized integer duration (in seconds) within the timeframe's loading sync range.
  */
 export function pickLoadingDurationSeconds(expiryTime: ExpiryTime | string = '1m'): number {
   const { minSec, maxSec } = getLoadingRangeSeconds(expiryTime);
   return Math.floor(Math.random() * (maxSec - minSec + 1)) + minSec;
 }
 
+export interface CandleCadenceGap {
+  skipCandles: 2 | 3;
+  candleSeconds: number;
+  restSeconds: number;
+  totalCycleSeconds: number;
+}
+
+/**
+ * Computes inter-trade cadence across ALL timeframes (30s, 1m, 2m, 3m, 5m):
+ * - ~72% of trades execute every 2 candles (1 candle active + 1 rest candle)
+ * - ~28% of trades execute every 3 candles (1 candle active + 2 rest candles)
+ */
+export function pickCandleCadenceGap(expiryTime: ExpiryTime | string = '1m'): CandleCadenceGap {
+  const candleSeconds = getTimeframeSeconds(expiryTime);
+  const skipCandles: 2 | 3 = Math.random() < 0.72 ? 2 : 3;
+  const restSeconds = (skipCandles - 1) * candleSeconds;
+  const totalCycleSeconds = skipCandles * candleSeconds;
+  return { skipCandles, candleSeconds, restSeconds, totalCycleSeconds };
+}

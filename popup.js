@@ -919,15 +919,19 @@ document.addEventListener('DOMContentLoaded', async () => {
   let cooldownUntilMs = 0;
   let currentLiveTrade = null;
   let popupPriceHistory = [];
+  let lastPopupNoSignalRetryMs = 0;
+
+  function pickPopupPostTradeCooldownSpec(tf) {
+    const tfSec = getTimeframeDurationSec(tf);
+    const skipCandles = Math.random() < 0.72 ? 2 : 3;
+    return {
+      skipCandles,
+      restMs: (skipCandles - 1) * tfSec * 1000
+    };
+  }
 
   function pickPopupPostTradeCooldownMs(tf) {
-    if (tf === '30s') {
-      return (30 + Math.floor(Math.random() * 31)) * 1000; // 30s - 60s rest gap after 30s trade
-    }
-    if (tf === '1m') return 60000;
-    if (tf === '2m') return 60000;
-    if (tf === '3m') return 90000;
-    return 120000;
+    return pickPopupPostTradeCooldownSpec(tf).restMs;
   }
 
   function computePopupEMA(values, period) {
@@ -1027,15 +1031,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (closes[closes.length - 1] > closes[closes.length - 2]) bull += 15;
     else if (closes[closes.length - 1] < closes[closes.length - 2]) bear += 15;
 
-    const minBandPct = isBtc ? 0.025 : isJpy ? 0.008 : 0.006;
+    const bullAligned = emaFast > emaMid && closes[closes.length - 1] >= closes[closes.length - 2];
+    const bearAligned = emaFast < emaMid && closes[closes.length - 1] <= closes[closes.length - 2];
+    if (bullAligned) bull += 8;
+    if (bearAligned) bear += 8;
+
+    const minBandPct = isBtc ? 0.015 : isJpy ? 0.005 : 0.003;
     const isSqueezed = bwPct < minBandPct;
-    const winnerScore = Math.min(98, Math.max(bull, bear));
+    const winnerScore = Math.min(97, Math.max(bull, bear));
     const spread = Math.abs(bull - bear);
-    const req = Math.max(75, Math.min(98, minConfReq || 90));
+    const req = Math.max(72, Math.min(95, minConfReq || 80));
 
     let decision = 'NO_SIGNAL';
-    if (!isSqueezed && spread >= 12 && winnerScore >= req) {
-      decision = bull > bear ? 'CALL' : 'PUT';
+    if (!isSqueezed && spread >= 8 && winnerScore >= req) {
+      decision = bull >= bear ? 'CALL' : 'PUT';
     }
 
     const pipStep = isBtc ? 12 : isJpy ? 0.08 : tf === '5m' ? 0.00055 : tf === '30s' ? 0.00024 : 0.00038;
@@ -2048,11 +2057,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function getLoadingRangeForTf(tf) {
-    if (tf === '30s') return { minSec: 20, maxSec: 30, label: '30s–20s' };
-    if (tf === '5m') return { minSec: 210, maxSec: 240, label: '4m–3:30s' };
-    if (tf === '2m') return { minSec: 80, maxSec: 110, label: '1:50s–1:20s' };
-    if (tf === '3m') return { minSec: 120, maxSec: 160, label: '2:40s–2m' };
-    return { minSec: 40, maxSec: 60, label: '1m–40s' };
+    if (tf === '30s') return { minSec: 3, maxSec: 5, label: '3–5s Sync' };
+    if (tf === '5m') return { minSec: 6, maxSec: 9, label: '6–9s Sync' };
+    if (tf === '2m') return { minSec: 4, maxSec: 7, label: '4–7s Sync' };
+    if (tf === '3m') return { minSec: 5, maxSec: 8, label: '5–8s Sync' };
+    return { minSec: 4, maxSec: 6, label: '4–6s Sync' };
   }
 
   function pickLoadingDurationSec(tf) {
@@ -2112,7 +2121,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       const effectiveCooldownEnd = Math.max(cooldownUntilMs, Number(storedCooldownMs || 0));
-      const minConf = Math.max(75, Math.min(98, Number(minConfVal || settingMinConfidence?.value || 90)));
+      const minConf = Math.max(72, Math.min(95, Number(minConfVal || settingMinConfidence?.value || 80)));
+
+      if (sig.decision === 'NO_SIGNAL') {
+        lastPopupNoSignalRetryMs = Date.now();
+      }
 
       if (
         botStatusVal === 'RUNNING' &&
@@ -2122,15 +2135,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         sig.confidence >= minConf
       ) {
         const tradeDurMs = getTimeframeDurationSec(tf) * 1000;
-        const restMs = pickPopupPostTradeCooldownMs(tf);
-        cooldownUntilMs = Date.now() + tradeDurMs + restMs;
+        const cadSpec = pickPopupPostTradeCooldownSpec(tf);
+        const totalCycleMs = cadSpec.skipCandles * tradeDurMs;
+        cooldownUntilMs = Date.now() + Math.max(4000, totalCycleMs - 1200);
+        postTradeCooldownCandles = cadSpec.skipCandles - 1;
         currentLiveTrade = {
           direction: sig.decision,
           confidence: sig.confidence,
           winRate: currentTradeStats?.winRate || '87.5%',
           price: sig.price,
           targetPrice: sig.targetPrice,
-          endsAtMs: Date.now() + tradeDurMs
+          endsAtMs: Date.now() + tradeDurMs,
+          restMs: cadSpec.restMs
         };
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
           chrome.storage.local.set({ poCooldownUntilMs: cooldownUntilMs });
@@ -2155,13 +2171,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.get(['botStatus', 'botSettings', 'lastSignal', 'poCooldownUntilMs'], (res) => {
-          const minConfVal = res?.botSettings?.minConfidence ?? settingMinConfidence?.value ?? 90;
+          const minConfVal = res?.botSettings?.minConfidence ?? settingMinConfidence?.value ?? 80;
           const syncedSig = res?.lastSignal;
           const useSynced =
             syncedSig &&
             syncedSig.timeframe === tf &&
             syncedSig.decision &&
-            typeof syncedSig.confidence === 'number';
+            syncedSig.decision !== 'NO_SIGNAL' &&
+            typeof syncedSig.confidence === 'number' &&
+            (Date.now() - lastPopupNoSignalRetryMs > 5000);
           const sig = useSynced ? syncedSig : evaluatePopupQuantSignal(selectedPair, tf, minConfVal);
           processEvaluatedSignal(sig, res?.botStatus || botRunningState, minConfVal, res?.poCooldownUntilMs);
         });
@@ -2169,7 +2187,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     } catch (e) {}
 
-    const fallbackMinConf = +(settingMinConfidence?.value || 90);
+    const fallbackMinConf = +(settingMinConfidence?.value || 80);
     const sig = evaluatePopupQuantSignal(selectedPair, tf, fallbackMinConf);
     processEvaluatedSignal(sig, botRunningState, fallbackMinConf, cooldownUntilMs);
   }
@@ -2187,13 +2205,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         finalizeMarketSignal();
       }
 
-      // Check real trade completion first (30s trade lasts 30s, then enters 30s-1m rest cooldown)
+      // Check real trade completion first -> enter 1-candle (2-candle cycle) or 2-candle (3-candle cycle) rest
       if (currentLiveTrade && currentLiveTrade.endsAtMs && Date.now() >= currentLiveTrade.endsAtMs) {
+        const reservedRestMs = currentLiveTrade.restMs || pickPopupPostTradeCooldownMs(tf);
         currentLiveTrade = null;
-        const restMs = pickPopupPostTradeCooldownMs(tf);
-        cooldownUntilMs = Math.max(cooldownUntilMs, Date.now() + restMs);
-        postTradeCooldownCandles = tf === '30s' && restMs >= 45000 ? 2 : 1;
-        const restSec = Math.ceil(restMs / 1000);
+        if (cooldownUntilMs <= Date.now()) {
+          cooldownUntilMs = Date.now() + Math.max(4000, reservedRestMs - 1200);
+        }
+        const restSec = Math.max(1, Math.ceil((cooldownUntilMs - Date.now()) / 1000));
         loadingTotalSec = restSec;
         loadingEndAtMs = cooldownUntilMs;
         pendingSignalReady = true;
@@ -2205,13 +2224,24 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       if (lastCandleBucket !== null && curBucket !== lastCandleBucket) {
         if (loadingEndAtMs <= Date.now() && Date.now() >= cooldownUntilMs) {
-          if (postTradeCooldownCandles > 0) {
-            postTradeCooldownCandles = 0;
-          }
+          postTradeCooldownCandles = 0;
           if (currentActiveUser && (currentActiveUser.status === 'ACTIVE' || currentActiveUser.role === 'ADMIN') && botRunningState === 'RUNNING') {
-            beginLoadingCountdown(tf);
+            finalizeMarketSignal();
           }
         }
+      } else if (
+        !currentLiveTrade &&
+        loadingRem === 0 &&
+        !pendingSignalReady &&
+        Date.now() >= cooldownUntilMs &&
+        botRunningState === 'RUNNING' &&
+        currentActiveUser &&
+        (currentActiveUser.status === 'ACTIVE' || currentActiveUser.role === 'ADMIN') &&
+        lastPopupNoSignalRetryMs > 0 &&
+        Date.now() - lastPopupNoSignalRetryMs >= 2500
+      ) {
+        lastPopupNoSignalRetryMs = Date.now();
+        finalizeMarketSignal();
       }
       lastCandleBucket = curBucket;
 

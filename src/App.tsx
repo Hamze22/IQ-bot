@@ -19,7 +19,7 @@ import { ChatGptBotShowcase } from './components/ChatGptBotShowcase';
 import { authService } from './services/authService';
 import { fetchAiSignal } from './services/aiService';
 import { downloadExtensionZip } from './utils/extensionExporter';
-import { getRealtimeCandleSeconds, formatCandleTimer, getCurrentCandleId, getTimeframeSeconds } from './utils/candleTimer';
+import { getRealtimeCandleSeconds, formatCandleTimer, getCurrentCandleId, getTimeframeSeconds, pickCandleCadenceGap } from './utils/candleTimer';
 import { Sun, Moon } from 'lucide-react';
 import {
   BotStatus,
@@ -171,7 +171,7 @@ export default function App() {
     maxTradesPerDay: 20,
     autoRestart: true,
     mode: 'DEMO',
-    minConfidence: 90,
+    minConfidence: 80,
     payoutRate: 88,
     soundAlerts: false,
     desktopNotifications: true,
@@ -485,13 +485,9 @@ export default function App() {
   const botStatusRef = useRef(botStatus);
   botStatusRef.current = botStatus;
 
-  // Pick mandatory rest gap AFTER trade closes: 30s trades wait 30s to 1m (30,000-60,000ms)
+  // Pick inter-trade rest gap across ALL timeframes: 1 rest candle (~72% = every 2 candles) or 2 rest candles (~28% = every 3 candles)
   const pickPostTradeCooldownMs = useCallback((tf: ExpiryTime): number => {
-    if (tf === '30s') {
-      return 30000 + Math.floor(Math.random() * 30001); // 30s - 60s gap between 30s trades
-    }
-    if (tf === '1m') return 60000; // 1 full candle rest (60s)
-    return 120000; // 5m timeframe: 2m rest
+    return pickCandleCadenceGap(tf).restSeconds * 1000;
   }, []);
 
   const [overlayMaxTrades, setOverlayMaxTrades] = useState<number>(() => {
@@ -818,24 +814,31 @@ export default function App() {
     }
 
     if (!forceRefresh && lastEvaluatedCandleIdRef.current === currentCandleId && activeSignalRef.current) {
-      // If bot is running and hasn't traded this candle yet, attempt auto execution only if NOT in cooldown and under max trades
+      // If bot is running and cooldown elapsed, execute qualified signal OR allow re-evaluating if still NO_SIGNAL
       if (
         !maxLimitReached &&
         botStatusRef.current === 'RUNNING' &&
         !isUnderCooldown &&
         lastExecutedTradeCandleIdRef.current !== currentCandleId &&
-        activePositionsRef.current.length === 0 &&
-        activeSignalRef.current.decision !== 'NO_SIGNAL' &&
-        activeSignalRef.current.confidence >= curSettings.minConfidence
+        activePositionsRef.current.length === 0
       ) {
-        lastExecutedTradeCandleIdRef.current = currentCandleId;
-        const reservedRestMs = pickPostTradeCooldownMs(curTf);
-        cooldownUntilTsRef.current = nowTs + candleDurationMs + reservedRestMs;
-        cooldownUntilCandleIdRef.current = currentCandleId + candleDurationMs + reservedRestMs;
-        setIsCooldownActive(true);
-        openNewTradePosition(activeSignalRef.current.decision as 'CALL' | 'PUT', activeSignalRef.current.confidence, pairVal);
+        if (
+          activeSignalRef.current.decision !== 'NO_SIGNAL' &&
+          activeSignalRef.current.confidence >= curSettings.minConfidence
+        ) {
+          lastExecutedTradeCandleIdRef.current = currentCandleId;
+          const cad = pickCandleCadenceGap(curTf);
+          const totalLockMs = Math.max(4000, cad.totalCycleSeconds * 1000 - 1500);
+          cooldownUntilTsRef.current = nowTs + totalLockMs;
+          cooldownUntilCandleIdRef.current = currentCandleId + cad.totalCycleSeconds * 1000;
+          setIsCooldownActive(true);
+          openNewTradePosition(activeSignalRef.current.decision as 'CALL' | 'PUT', activeSignalRef.current.confidence, pairVal);
+          return;
+        }
+        // Previous check returned NO_SIGNAL after cooldown ended -> fall through to re-scan instead of staying stuck in SCANNING!
+      } else {
+        return;
       }
-      return;
     }
 
     try {
@@ -920,9 +923,10 @@ export default function App() {
         fullSig.confidence >= curSettings.minConfidence
       ) {
         lastExecutedTradeCandleIdRef.current = currentCandleId;
-        const reservedRestMs = pickPostTradeCooldownMs(curTf);
-        cooldownUntilTsRef.current = execNowTs + candleDurationMs + reservedRestMs;
-        cooldownUntilCandleIdRef.current = currentCandleId + candleDurationMs + reservedRestMs;
+        const cad = pickCandleCadenceGap(curTf);
+        const totalLockMs = Math.max(4000, cad.totalCycleSeconds * 1000 - 1500);
+        cooldownUntilTsRef.current = execNowTs + totalLockMs;
+        cooldownUntilCandleIdRef.current = currentCandleId + cad.totalCycleSeconds * 1000;
         setIsCooldownActive(true);
         openNewTradePosition(fullSig.decision as 'CALL' | 'PUT', fullSig.confidence, pairVal);
       }
@@ -995,15 +999,18 @@ export default function App() {
             setRealBalance((bPrev) => +(bPrev + profit).toFixed(2));
           }
 
-          // Enforce mandatory 30s-1m post-trade rest gap (especially for 30s trades)
+          // Preserve reserved 2-to-3 candle cycle cooldown (only initialize if manual trade didn't reserve future window)
           const closedAt = Date.now();
           lastTradeClosedAtRef.current = closedAt;
-          const restMs = pickPostTradeCooldownMs(pos.expiryTime);
-          cooldownUntilTsRef.current = closedAt + restMs;
-          const bucketMs = getTimeframeSeconds(pos.expiryTime) * 1000;
-          cooldownUntilCandleIdRef.current = Math.ceil((closedAt + restMs) / bucketMs) * bucketMs;
-          setIsCooldownActive(true);
-          setCooldownSecLeft(Math.ceil(restMs / 1000));
+          if (cooldownUntilTsRef.current <= closedAt) {
+            const restMs = pickPostTradeCooldownMs(pos.expiryTime);
+            cooldownUntilTsRef.current = closedAt + Math.max(4000, restMs - 1200);
+            const bucketMs = getTimeframeSeconds(pos.expiryTime) * 1000;
+            cooldownUntilCandleIdRef.current = getCurrentCandleId(pos.expiryTime) + restMs;
+          }
+          const remMs = Math.max(0, cooldownUntilTsRef.current - closedAt);
+          setIsCooldownActive(remMs > 0);
+          setCooldownSecLeft(Math.ceil(remMs / 1000));
 
           // Martingale step progression (Laptop / Extension)
           setSettings((sPrev) => {
@@ -1088,11 +1095,12 @@ export default function App() {
     if (overlayMaxTradesRef.current > 0 && nextCount >= overlayMaxTradesRef.current) {
       setBotStatus('STOPPED');
     }
-    // Reserve full expiry + post-trade cooldown immediately so no overlapping trade can open
-    const reservedRestMs = pickPostTradeCooldownMs(curTf);
-    const totalLockMs = expirySec * 1000 + reservedRestMs;
-    if (Date.now() + totalLockMs > cooldownUntilTsRef.current) {
+    // Reserve 2-to-3 candle cadence only if scan loop didn't already reserve the cycle window
+    if (cooldownUntilTsRef.current <= Date.now()) {
+      const cad = pickCandleCadenceGap(curTf);
+      const totalLockMs = Math.max(4000, cad.totalCycleSeconds * 1000 - 1500);
       cooldownUntilTsRef.current = Date.now() + totalLockMs;
+      cooldownUntilCandleIdRef.current = getCurrentCandleId(curTf) + cad.totalCycleSeconds * 1000;
       setIsCooldownActive(true);
       setCooldownSecLeft(Math.ceil(totalLockMs / 1000));
     }
